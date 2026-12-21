@@ -37,6 +37,27 @@ CREATE TABLE IF NOT EXISTS audit (
     action TEXT NOT NULL,
     detail TEXT
 );
+
+CREATE TABLE IF NOT EXISTS folder_sync (
+    side TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    uidvalidity INTEGER,
+    uidnext INTEGER,
+    highestmodseq INTEGER,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (side, folder)
+);
+
+CREATE TABLE IF NOT EXISTS folder_messages (
+    side TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    uid INTEGER NOT NULL,
+    gm_msgid TEXT NOT NULL,
+    PRIMARY KEY (side, folder, uid)
+);
+
+CREATE INDEX IF NOT EXISTS idx_folder_messages_gm
+    ON folder_messages (side, gm_msgid);
 """
 
 
@@ -48,6 +69,16 @@ class MessageState:
     local_folder: str
     gmail_target: str
     gmail_labels: tuple[str, ...]
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class FolderSyncState:
+    side: str
+    folder: str
+    uidvalidity: int | None
+    uidnext: int | None
+    highestmodseq: int | None
     updated_at: str
 
 
@@ -177,3 +208,108 @@ class State:
     def commit(self) -> None:
         if self.conn is not None:
             self.conn.commit()
+
+    def get_folder_sync(self, side: str, folder: str) -> FolderSyncState | None:
+        if self.conn is None:
+            return None
+        try:
+            row = self.conn.execute(
+                "SELECT side, folder, uidvalidity, uidnext, highestmodseq, updated_at "
+                "FROM folder_sync WHERE side = ? AND folder = ?",
+                (side, folder),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        if row is None:
+            return None
+        return FolderSyncState(
+            side=row["side"],
+            folder=row["folder"],
+            uidvalidity=row["uidvalidity"],
+            uidnext=row["uidnext"],
+            highestmodseq=row["highestmodseq"],
+            updated_at=row["updated_at"],
+        )
+
+    def set_folder_sync(
+        self,
+        side: str,
+        folder: str,
+        *,
+        uidvalidity: int | None,
+        uidnext: int | None,
+        highestmodseq: int | None,
+    ) -> None:
+        if self.conn is None:
+            return
+        self.conn.execute(
+            "INSERT INTO folder_sync "
+            "(side, folder, uidvalidity, uidnext, highestmodseq, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(side, folder) DO UPDATE SET "
+            "uidvalidity=excluded.uidvalidity, uidnext=excluded.uidnext, "
+            "highestmodseq=excluded.highestmodseq, updated_at=excluded.updated_at",
+            (side, folder, uidvalidity, uidnext, highestmodseq, utc_now()),
+        )
+
+    def delete_folder_sync(self, side: str, folder: str | None = None) -> None:
+        if self.conn is None:
+            return
+        if folder is None:
+            self.conn.execute("DELETE FROM folder_sync WHERE side = ?", (side,))
+        else:
+            self.conn.execute(
+                "DELETE FROM folder_sync WHERE side = ? AND folder = ?", (side, folder)
+            )
+
+    def get_uid_map(self, side: str, folder: str) -> dict[int, str]:
+        if self.conn is None:
+            return {}
+        try:
+            rows = self.conn.execute(
+                "SELECT uid, gm_msgid FROM folder_messages WHERE side = ? AND folder = ?",
+                (side, folder),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return {}
+        return {int(row["uid"]): row["gm_msgid"] for row in rows}
+
+    def get_all_uid_maps(self, side: str) -> dict[str, dict[int, str]]:
+        if self.conn is None:
+            return {}
+        rows = self.conn.execute(
+            "SELECT folder, uid, gm_msgid FROM folder_messages WHERE side = ?",
+            (side,),
+        ).fetchall()
+        result: dict[str, dict[int, str]] = {}
+        for row in rows:
+            result.setdefault(row["folder"], {})[int(row["uid"])] = row["gm_msgid"]
+        return result
+
+    def replace_folder_messages(self, side: str, folder: str, mapping: dict[int, str]) -> None:
+        if self.conn is None:
+            return
+        self.conn.execute(
+            "DELETE FROM folder_messages WHERE side = ? AND folder = ?", (side, folder)
+        )
+        self.conn.executemany(
+            "INSERT INTO folder_messages (side, folder, uid, gm_msgid) VALUES (?, ?, ?, ?)",
+            [(side, folder, uid, gm) for uid, gm in mapping.items()],
+        )
+
+    def add_folder_messages(self, side: str, folder: str, mapping: dict[int, str]) -> None:
+        if self.conn is None or not mapping:
+            return
+        self.conn.executemany(
+            "INSERT OR REPLACE INTO folder_messages (side, folder, uid, gm_msgid) "
+            "VALUES (?, ?, ?, ?)",
+            [(side, folder, uid, gm) for uid, gm in mapping.items()],
+        )
+
+    def delete_folder_messages(self, side: str, folder: str, uids: set[int]) -> None:
+        if self.conn is None or not uids:
+            return
+        self.conn.executemany(
+            "DELETE FROM folder_messages WHERE side = ? AND folder = ? AND uid = ?",
+            [(side, folder, uid) for uid in uids],
+        )

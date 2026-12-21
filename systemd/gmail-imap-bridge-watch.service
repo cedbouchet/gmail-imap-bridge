@@ -1,0 +1,15 @@
+[Unit]
+Description=Gmail INBOX IDLE watcher (triggers incremental IMAP sync)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/gmail-imap-bridge --config %h/.config/gmail-imap-bridge/config.toml watch
+Restart=on-failure
+RestartSec=15
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+
+[Install]
+WantedBy=default.target

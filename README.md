@@ -24,13 +24,22 @@ tool reconciles the two models using Gmail's documented IMAP extensions
   days); it leaves `All Mail`.
 - **Fallback folder**: Gmail messages archived without a user label go to the
   fallback folder (for example `Archive`).
-- **Safety check**: every run scans Gmail `All Mail` (the complete view) so
-  messages that slipped through are detected and pulled.
+- **Incremental by default**: local folders compare UIDVALIDITY/UID lists only;
+  Gmail uses UID list diff + `CONDSTORE` `CHANGEDSINCE` for label changes.
+  Headers are fetched only for new messages, never for the whole mailbox on
+  every run.
+- **Full check**: `sync --full` rebuilds the Gmail All Mail UID/label map and
+  repairs drift; schedule it daily (timer example provided).
+- **Push new mail**: optional `watch` command holds a standard IMAP `IDLE`
+  connection on Gmail `INBOX` and triggers an incremental sync immediately
+  (service example included). Local Dovecot notifies clients when the bridge
+  appends a message. Gmail label changes are not pushed by IDLE and are seen by
+  the incremental timer.
 - **Never permanently deletes** Gmail messages and never writes to `All Mail`.
 - **State**: SQLite mapping (`X-GM-MSGID` ↔ local message/folder), run journal
   and audit log. **Dry-run** is supported.
 
-## Non-goals / limitations (v0.1)
+## Non-goals / limitations (v0.2)
 
 - No flag synchronization (`\Seen`, `\Starred`, etc.) after the initial copy.
   Read/unread and star changes are not propagated.
@@ -95,6 +104,8 @@ Key points:
 - `[[mapping]]` entries are ordered by priority. `gmail` is the Gmail label
   name (Unicode, no `[Gmail]/` prefix); `local` is the local IMAP folder name.
 - `folders.inbox`, `folders.sent`, `folders.fallback` are local folder names.
+- `ignore_gm_msgids` (optional) parks specific Gmail messages by `X-GM-MSGID`
+  without pulling or moving them.
 - `state_path` is private runtime state; it is ignored by Git. Use a path
   outside the repository if you configure it in a shared checkout.
 - `limits` caps per-run actions and pulled bytes.
@@ -121,6 +132,8 @@ local = "Admin/Taxes"
 ```bash
 gmail-imap-bridge --config ~/.config/gmail-imap-bridge/config.toml sync --dry-run
 gmail-imap-bridge --config ~/.config/gmail-imap-bridge/config.toml sync
+gmail-imap-bridge --config ~/.config/gmail-imap-bridge/config.toml sync --full
+gmail-imap-bridge --config ~/.config/gmail-imap-bridge/config.toml watch
 gmail-imap-bridge --config ~/.config/gmail-imap-bridge/config.toml status
 ```
 
@@ -141,10 +154,11 @@ First run on an existing archive:
 
 ## systemd example
 
-See `systemd/gmail-imap-bridge.service` and `systemd/gmail-imap-bridge.timer`.
-They assume the installed command and a per-user config path; adjust paths,
-user and frequency to your environment. Example frequency: every 15 minutes;
-for large archives increase the interval or limits.
+See `systemd/gmail-imap-bridge.service` and `systemd/gmail-imap-bridge.timer`
+for incremental runs, `systemd/gmail-imap-bridge-full.{service,timer}` for a
+daily drift-repair pass, and `systemd/gmail-imap-bridge-watch.service` for
+IMAP IDLE push on new INBOX mail. Adjust paths, user and frequency to your
+environment; use a longer interval for very large mailboxes.
 
 ## Security and privacy
 

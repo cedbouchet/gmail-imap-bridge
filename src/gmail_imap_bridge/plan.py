@@ -313,14 +313,29 @@ def plan_reconcile(
             continue
 
         if gmail_changed:
+            if local_folder == target:
+                actions.append(_state_action("adopt", gm, target_folder=target))
+            else:
+                actions.append(
+                    _state_action(
+                        "move_local",
+                        gm,
+                        target_folder=target,
+                        local_uid=local_occ.uid,
+                        source_folder=local_folder,
+                        note="Gmail label change",
+                    )
+                )
+            continue
+
+        if set(gm.labels) != set(state_row.gmail_labels):
             actions.append(
                 _state_action(
-                    "move_local",
+                    "refresh",
                     gm,
                     target_folder=target,
-                    local_uid=local_occ.uid,
                     source_folder=local_folder,
-                    note="Gmail label change",
+                    note="Gmail labels refresh",
                 )
             )
             continue

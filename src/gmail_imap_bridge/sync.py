@@ -12,14 +12,8 @@ from .imap_client import (
     ImapError,
     find_special_folder,
 )
-from .plan import (
-    GmailEntry,
-    LocalEntry,
-    PlanAction,
-    compute_target,
-    managed_folders,
-    plan_reconcile,
-)
+from .incremental import gmail_sync, local_entries_from_maps, scan_local_maps
+from .plan import PlanAction, managed_folders, plan_reconcile
 from .state import State
 
 
@@ -53,50 +47,6 @@ def _gmail_special_wires(gmail: ImapClient) -> tuple[str, str]:
     if trash is None:
         raise BridgeError("Gmail special folder \\Trash not found")
     return all_mail.wire_name, trash.wire_name
-
-
-def _snapshot_local(
-    config: Config, local: ImapClient, folder_wires: dict[str, str]
-) -> list[LocalEntry]:
-    entries: list[LocalEntry] = []
-    for name in sorted(managed_folders(config)):
-        wire = folder_wires[name]
-        local.select(wire, readonly=True)
-        uids = local.uid_search_all()
-        for message in local.fetch_metadata(wire, uids, gmail=False):
-            entries.append(
-                LocalEntry(
-                    folder=name,
-                    uid=message.uid,
-                    message_id=message.message_id,
-                    size=message.size,
-                    flags=message.flags,
-                )
-            )
-    return entries
-
-
-def _snapshot_gmail(config: Config, gmail: ImapClient, all_mail_wire: str) -> dict[str, GmailEntry]:
-    gmail.select(all_mail_wire, readonly=True)
-    uids = gmail.uid_search_all()
-    entries: dict[str, GmailEntry] = {}
-    for message in gmail.fetch_metadata(all_mail_wire, uids, gmail=True):
-        assert message.gm_msgid is not None
-        target, kind = compute_target(message.labels, config)
-        entry = GmailEntry(
-            gm_msgid=message.gm_msgid,
-            message_id=message.message_id,
-            size=message.size,
-            uid=message.uid,
-            labels=message.labels,
-            flags=message.flags,
-            target_folder=target,
-            target_kind=kind,
-        )
-        if message.gm_msgid in entries:
-            raise BridgeError(f"duplicate Gmail MSGID in snapshot: {message.gm_msgid}")
-        entries[message.gm_msgid] = entry
-    return entries
 
 
 def _desired_gmail_labels(config: Config, local_folder: str) -> tuple[str | None, bool]:
@@ -251,6 +201,16 @@ class Executor:
             self._upsert(action, target, target, action.gmail_labels)
             self.logger.debug("adopted existing local message %s in %s", action.gm_msgid, target)
             return
+        if action.kind == "refresh":
+            if action.source_folder is None or action.target_folder is None:
+                raise BridgeError("incomplete refresh action")
+            self._upsert(
+                action,
+                action.source_folder,
+                action.target_folder,
+                action.gmail_labels,
+            )
+            return
         if action.kind == "drop_state":
             if action.gm_msgid:
                 self.state.delete_message(action.gm_msgid)
@@ -340,7 +300,7 @@ class Executor:
         raise BridgeError(f"unknown action kind: {action.kind}")
 
 
-def run_sync(config: Config, *, dry_run: bool, logger: logging.Logger) -> int:
+def run_sync(config: Config, *, dry_run: bool, logger: logging.Logger, full: bool = False) -> int:
     gmail = ImapClient("gmail", config.gmail, logger)
     local = ImapClient("local", config.local, logger)
     state = State(config.state_path, readonly=dry_run)
@@ -352,19 +312,49 @@ def run_sync(config: Config, *, dry_run: bool, logger: logging.Logger) -> int:
         with gmail, local:
             all_mail_wire, _trash_wire = _gmail_special_wires(gmail)
             folder_wires = _folder_wire_map(config, local, logger)
-            local_entries = _snapshot_local(config, local, folder_wires)
-            gmail_entries = _snapshot_gmail(config, gmail, all_mail_wire)
-            logger.info("snapshot: gmail=%d local=%d", len(gmail_entries), len(local_entries))
             state_rows = state.get_messages()
+            local_maps = scan_local_maps(
+                config,
+                local,
+                folder_wires,
+                state,
+                state_rows,
+                persist=not dry_run,
+                logger=logger,
+            )
+            local_entries = local_entries_from_maps(local_maps, state_rows)
+            gmail_entries, gmail_info = gmail_sync(
+                config,
+                gmail,
+                all_mail_wire,
+                state,
+                state_rows,
+                force_full=full,
+                persist=not dry_run,
+                logger=logger,
+            )
+            logger.info("snapshot: gmail=%d local=%d", len(gmail_entries), len(local_entries))
             plan = plan_reconcile(config, gmail_entries, local_entries, state_rows)
             logger.info("plan: %s", dict(sorted(plan.counts.items())))
             if not dry_run:
-                run_id = state.start_run("sync")
+                run_id = state.start_run("sync-full" if full else "sync")
             executor = Executor(config, gmail, local, state, run_id, logger, dry_run=dry_run)
             executor.prepare(folder_wires, all_mail_wire)
             for action in plan.actions:
                 executor.apply(action)
             state.commit()
+            if not dry_run:
+                if executor.errors or executor.deferred:
+                    state.delete_folder_sync("gmail", "All Mail")
+                else:
+                    state.set_folder_sync(
+                        "gmail",
+                        "All Mail",
+                        uidvalidity=gmail_info.uidvalidity,
+                        uidnext=gmail_info.uidnext,
+                        highestmodseq=gmail_info.highestmodseq,
+                    )
+                state.commit()
             if executor.errors:
                 status = "error"
                 exit_code = 1
@@ -380,6 +370,7 @@ def run_sync(config: Config, *, dry_run: bool, logger: logging.Logger) -> int:
                 "errors": executor.errors,
                 "deferred": executor.deferred,
                 "pull_bytes": executor.pull_bytes,
+                "full": full,
             }
             logger.info("summary: %s", summary)
             state.finish_run(run_id, status, summary)

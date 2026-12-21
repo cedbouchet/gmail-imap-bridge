@@ -3,7 +3,7 @@
 ## Supported versions
 
 Security fixes are applied to the latest `main` branch and the latest release
-(`0.1.x`).
+(`0.2.x`).
 
 ## Reporting a vulnerability
 

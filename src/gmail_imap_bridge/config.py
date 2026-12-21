@@ -44,6 +44,7 @@ class Config:
     folders: Folders
     mappings: tuple[Mapping, ...]
     skip_gmail_labels: tuple[str, ...]
+    ignore_gm_msgids: tuple[str, ...]
     state_path: Path
     max_pull_per_run: int = 200
     max_pull_bytes_per_run: int = 100 * 1024 * 1024
@@ -169,6 +170,12 @@ def load_config(path: Path | str) -> Config:
     if not isinstance(skip_raw, list) or not all(isinstance(x, str) for x in skip_raw):
         raise ConfigError("skip_gmail_labels must be an array of strings")
 
+    ignore_raw = data.get("ignore_gm_msgids", [])
+    if not isinstance(ignore_raw, list) or not all(
+        isinstance(item, str) and item.strip() for item in ignore_raw
+    ):
+        raise ConfigError("ignore_gm_msgids must be an array of non-empty strings")
+
     limits = data.get("limits", {})
     if not isinstance(limits, dict):
         raise ConfigError("[limits] must be a table")
@@ -189,6 +196,7 @@ def load_config(path: Path | str) -> Config:
         folders=folders,
         mappings=tuple(mappings),
         skip_gmail_labels=tuple(skip_raw),
+        ignore_gm_msgids=tuple(ignore_raw),
         state_path=state_path,
         max_pull_per_run=max_pull,
         max_pull_bytes_per_run=max_pull_bytes,

@@ -34,6 +34,14 @@ class RemoteMessage:
     flags: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class MailboxState:
+    uidvalidity: int | None
+    uidnext: int | None
+    highestmodseq: int | None
+    exists: int
+
+
 def _extract_int(text: str, key: str) -> int | None:
     match = re.search(rf"(?<![A-Z0-9-]){re.escape(key)} (\d+)", text)
     return int(match.group(1)) if match else None
@@ -146,6 +154,15 @@ class ImapClient:
             if status != "OK":
                 raise ImapError(f"{self.role}: login failed")
             self.capabilities = {str(item).upper() for item in self.conn.capabilities}
+            try:
+                cap_status, cap_data = self.conn.capability()
+            except (OSError, imaplib.IMAP4.error):
+                cap_status, cap_data = "", []
+            if cap_status == "OK" and cap_data:
+                first = cap_data[0]
+                if isinstance(first, bytes):
+                    first = first.decode("ascii", errors="ignore")
+                self.capabilities = {token.upper() for token in str(first).split()}
             self.logger.debug(
                 "%s: connected to %s:%s", self.role, self.config.host, self.config.port
             )
@@ -189,14 +206,45 @@ class ImapClient:
                 raise ImapError(f"{self.role}: cannot parse LIST line: {exc}") from exc
         return folders
 
-    def select(self, wire_name: str, *, readonly: bool) -> None:
+    def select_state(self, wire_name: str, *, readonly: bool) -> MailboxState:
         conn = self._require_conn()
         try:
-            status, _ = conn.select(quote_string(wire_name), readonly=readonly)
+            status, data = conn.select(quote_string(wire_name), readonly=readonly)
         except (OSError, imaplib.IMAP4.error) as exc:
             raise ImapError(f"{self.role}: SELECT failed: {exc}") from exc
         if status != "OK":
             raise ImapError(f"{self.role}: SELECT failed on folder")
+
+        def response_int(key: str) -> int | None:
+            try:
+                reply = conn.response(key)
+            except (OSError, imaplib.IMAP4.error):
+                return None
+            if not reply or not reply[1]:
+                return None
+            raw = reply[1][0]
+            if isinstance(raw, bytes):
+                raw = raw.decode("latin-1")
+            match = re.search(r"\d+", str(raw))
+            return int(match.group(0)) if match else None
+
+        uidvalidity = response_int("UIDVALIDITY")
+        uidnext = response_int("UIDNEXT")
+        highestmodseq = response_int("HIGHESTMODSEQ")
+        exists = 0
+        if data and isinstance(data[0], bytes):
+            match = re.search(rb"\d+", data[0])
+            if match:
+                exists = int(match.group(0))
+        return MailboxState(
+            uidvalidity=uidvalidity,
+            uidnext=uidnext,
+            highestmodseq=highestmodseq,
+            exists=exists,
+        )
+
+    def select(self, wire_name: str, *, readonly: bool) -> None:
+        self.select_state(wire_name, readonly=readonly)
 
     def uid_search_all(self) -> list[int]:
         conn = self._require_conn()
@@ -245,6 +293,38 @@ class ImapClient:
                     messages.append(parse_metadata(meta, literal, gmail=gmail))
                 except ImapError:
                     raise
+        return messages
+
+    def fetch_gmail_labels_since(self, wire_name: str, since_modseq: int) -> list[RemoteMessage]:
+        """Fetch (UID, X-GM-MSGID, X-GM-LABELS) for Gmail changes since a modseq.
+
+        With since_modseq=0 Gmail returns all messages in the folder. No headers
+        or body literals are requested, so this is dramatically lighter than a
+        full header fetch.
+        """
+        conn = self._require_conn()
+        self.select(wire_name, readonly=True)
+        try:
+            status, data = conn.uid(
+                "FETCH",
+                "1:*",
+                f"(UID X-GM-MSGID X-GM-LABELS) (CHANGEDSINCE {since_modseq})",
+            )
+        except (OSError, imaplib.IMAP4.error) as exc:
+            raise ImapError(f"{self.role}: CHANGEDSINCE FETCH failed: {exc}") from exc
+        if status != "OK":
+            raise ImapError(f"{self.role}: CHANGEDSINCE FETCH returned {status}")
+        messages: list[RemoteMessage] = []
+        for item in data or []:
+            if isinstance(item, bytes):
+                meta = item.decode("latin-1")
+            elif isinstance(item, tuple) and isinstance(item[0], bytes):
+                meta = item[0].decode("latin-1")
+            else:
+                continue
+            if "X-GM-MSGID" not in meta:
+                continue
+            messages.append(parse_metadata(meta, None, gmail=True))
         return messages
 
     def fetch_body(self, wire_name: str, uid: int) -> bytes:

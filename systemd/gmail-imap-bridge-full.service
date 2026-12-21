@@ -1,0 +1,9 @@
+[Unit]
+Description=Gmail labels to local IMAP folders bridge (full check)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/gmail-imap-bridge --config %h/.config/gmail-imap-bridge/config.toml sync --full
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6

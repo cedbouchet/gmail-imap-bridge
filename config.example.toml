@@ -2,6 +2,8 @@
 
 state_path = "state/bridge.sqlite3"
 skip_gmail_labels = ["\\Draft", "\\Drafts", "\\Junk", "\\Trash"]
+# Optional: park specific Gmail messages (X-GM-MSGID) without pulling or moving them.
+# ignore_gm_msgids = ["1234567890123456789"]
 
 [gmail]
 host = "imap.gmail.com"

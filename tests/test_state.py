@@ -30,6 +30,26 @@ class StateTests(unittest.TestCase):
         finally:
             readonly.close()
 
+    def test_folder_sync_and_uid_maps(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "bridge.sqlite3"
+        state = State(path)
+        state.set_folder_sync("gmail", "All Mail", uidvalidity=10, uidnext=20, highestmodseq=99)
+        state.replace_folder_messages("gmail", "All Mail", {1: "gm1", 2: "gm2"})
+        state.add_folder_messages("gmail", "All Mail", {3: "gm3"})
+        state.delete_folder_messages("gmail", "All Mail", {2})
+        state.commit()
+        sync_state = state.get_folder_sync("gmail", "All Mail")
+        self.assertIsNotNone(sync_state)
+        assert sync_state is not None
+        self.assertEqual(sync_state.uidvalidity, 10)
+        self.assertEqual(sync_state.highestmodseq, 99)
+        self.assertEqual(state.get_uid_map("gmail", "All Mail"), {1: "gm1", 3: "gm3"})
+        state.delete_folder_sync("gmail", "All Mail")
+        self.assertIsNone(state.get_folder_sync("gmail", "All Mail"))
+        state.close()
+
     def test_readonly_missing_file(self) -> None:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

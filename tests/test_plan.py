@@ -27,6 +27,7 @@ def make_config() -> Config:
             Mapping(gmail="Admin/Taxes", local="Admin/Taxes"),
         ),
         skip_gmail_labels=("\\Draft", "\\Drafts", "\\Junk", "\\Trash"),
+        ignore_gm_msgids=(),
         state_path=Path("/tmp/unused.sqlite"),
     )
 
@@ -181,6 +182,39 @@ class PlanTests(unittest.TestCase):
         plan = plan_reconcile(self.config, {"1": first, "2": second}, [], {})
         self.assertEqual({a.kind for a in plan.actions}, {"warn"})
         self.assertEqual(plan.counts.get("warn"), 2)
+
+    def test_ignored_label_change_refreshes_state(self) -> None:
+        entry = gm("1", labels=("\\Inbox", "Unmapped"), config=self.config)
+        entries = [local("INBOX", message_id=entry.message_id)]
+        state = {
+            "1": MessageState(
+                gm_msgid="1",
+                message_id=entry.message_id,
+                size=entry.size,
+                local_folder="INBOX",
+                gmail_target="INBOX",
+                gmail_labels=("\\Inbox",),
+                updated_at="2026-01-01T00:00:00+00:00",
+            )
+        }
+        plan = plan_reconcile(self.config, {"1": entry}, entries, state)
+        self.assertEqual([a.kind for a in plan.actions], ["refresh"])
+
+    def test_gmail_change_matching_local_updates_state(self) -> None:
+        entry = gm("1", labels=("Admin/Taxes",), config=self.config)
+        entries = [local("Admin/Taxes", message_id=entry.message_id)]
+        state = {"1": state_row(entry, "INBOX")}
+        state["1"] = MessageState(
+            gm_msgid="1",
+            message_id=entry.message_id,
+            size=entry.size,
+            local_folder="Admin/Taxes",
+            gmail_target="INBOX",
+            gmail_labels=("\\Inbox",),
+            updated_at="2026-01-01T00:00:00+00:00",
+        )
+        plan = plan_reconcile(self.config, {"1": entry}, entries, state)
+        self.assertEqual([a.kind for a in plan.actions], ["adopt"])
 
     def test_no_change_no_action(self) -> None:
         entry = gm("1", labels=("\\Inbox",), config=self.config)

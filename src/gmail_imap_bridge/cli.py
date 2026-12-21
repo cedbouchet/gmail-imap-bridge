@@ -13,6 +13,7 @@ from . import __version__
 from .config import ConfigError, load_config
 from .state import State
 from .sync import run_sync
+from .watch import watch
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -30,7 +31,22 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="show planned actions without changing IMAP or state",
     )
+    sync_parser.add_argument(
+        "--full",
+        action="store_true",
+        help="force a full Gmail label/metadata rescan (drift repair)",
+    )
     subparsers.add_parser("status", help="show local state database summary")
+    watch_parser = subparsers.add_parser(
+        "watch", help="watch Gmail INBOX via IMAP IDLE and trigger sync"
+    )
+    watch_parser.add_argument(
+        "--idle-timeout",
+        type=float,
+        default=540.0,
+        help="seconds before renewing IDLE (default: 540)",
+    )
+    watch_parser.add_argument("--once", action="store_true", help="run one initial sync and exit")
     return parser
 
 
@@ -73,6 +89,14 @@ def main(argv: list[str] | None = None) -> int:
             state.close()
         return 0
 
+    if args.command == "watch":
+        return watch(
+            args.config,
+            logger,
+            idle_timeout=args.idle_timeout,
+            once=args.once,
+        )
+
     lock_handle: TextIO | None = None
     try:
         if not args.dry_run:
@@ -81,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
             except (OSError, RuntimeError) as exc:
                 print(f"lock error: {exc}", file=sys.stderr)
                 return 1
-        return run_sync(config, dry_run=args.dry_run, logger=logger)
+        return run_sync(config, dry_run=args.dry_run, logger=logger, full=args.full)
     finally:
         if lock_handle is not None:
             lock_handle.close()

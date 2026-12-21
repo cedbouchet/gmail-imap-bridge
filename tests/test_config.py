@@ -46,6 +46,24 @@ class ConfigTests(unittest.TestCase):
         self.assertIn("\\Draft", config.skip_gmail_labels)
         self.assertEqual(config.max_pull_per_run, 200)
 
+    def test_ignore_gm_msgids(self) -> None:
+        content = BASE.replace(
+            'state_path = "state/bridge.sqlite3"',
+            'state_path = "state/bridge.sqlite3"\nignore_gm_msgids = ["123", "456"]',
+        )
+        path = self._write(content)
+        config = load_config(path)
+        self.assertEqual(config.ignore_gm_msgids, ("123", "456"))
+
+    def test_invalid_ignore_gm_msgids(self) -> None:
+        content = BASE.replace(
+            'state_path = "state/bridge.sqlite3"',
+            'state_path = "state/bridge.sqlite3"\nignore_gm_msgids = [123]',
+        )
+        path = self._write(content)
+        with self.assertRaises(ConfigError):
+            load_config(path)
+
     def test_duplicate_mapping(self) -> None:
         content = BASE + '\n[[mapping]]\ngmail = "Projects/Alpha"\nlocal = "Other"\n'
         path = self._write(content)

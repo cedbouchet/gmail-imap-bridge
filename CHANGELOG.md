@@ -1,3 +1,16 @@
+0.2.0 (2026-12-22)
+------------------
+
+- Incremental synchronization: per-folder UIDVALIDITY/UID maps in SQLite,
+  local UID list diffs, Gmail UID list diff + `CONDSTORE` `CHANGEDSINCE`
+  label changes; headers fetched only for new messages.
+- `sync --full` for a full Gmail UID/label reconciliation and daily drift
+  repair (systemd example units included).
+- `watch` command: IMAP IDLE on Gmail INBOX triggers incremental sync on new
+  mail (systemd service example included).
+- Add `ignore_gm_msgids` configuration option to park specific Gmail messages
+  without pulling or moving them.
+
 0.1.0
 -----
 
