@@ -1,0 +1,28 @@
+# Ignore private configuration and runtime state
+config.toml
+config.local.toml
+.env
+*.age
+*.sqlite
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+state/
+logs/
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store

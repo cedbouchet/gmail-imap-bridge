@@ -1,0 +1,45 @@
+# Gitleaks configuration with generic PII patterns (emails, private IPs,
+# local paths, internal host names).
+# Keep private watchlists outside the repository (local git config
+# `pii.watchlist` + global pre-commit hook).
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "pii-email"
+description = "Email address (generic PII)"
+regex = '''[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'''
+tags = ["pii"]
+
+[[rules]]
+id = "pii-private-ipv4"
+description = "Private IPv4 address (generic PII)"
+regex = '''\b(?:10\.(?:25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])|192\.168\.(?:25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])|172\.(?:1[6-9]|2[0-9]|3[01])\.(?:25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9]))\.(?:25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\b'''
+tags = ["pii"]
+
+[[rules]]
+id = "pii-home-path"
+description = "User home path (generic PII)"
+regex = '''/(?:home|Users)/[A-Za-z0-9._-]+'''
+tags = ["pii"]
+
+[[rules]]
+id = "pii-internal-path"
+description = "Internal data/tank path (generic PII)"
+regex = '''/(?:data|tank)/[A-Za-z0-9._/-]+'''
+tags = ["pii"]
+
+[[rules]]
+id = "pii-internal-host"
+description = "Internal host name (generic PII)"
+regex = '''\b[a-z0-9][a-z0-9-]*\.(?:lan|home\.arpa)\b'''
+tags = ["pii"]
+
+[allowlist]
+description = "Documentation and test examples"
+regexes = [
+  '''@example\.(?:com|net|org)\b''',
+  '''@users\.noreply\.github\.com\b''',
+  '''example\.(?:com|net|org)\b''',
+]

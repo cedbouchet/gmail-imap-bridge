@@ -1,0 +1,184 @@
+# gmail-imap-bridge
+
+Two-way synchronization between **Gmail labels** and **standard IMAP folders**
+on a local IMAP server (Dovecot, etc.).
+
+Gmail has labels, not folders: one message can carry several labels and always
+lives in `All Mail`. Standard IMAP clients expect one message per folder. This
+tool reconciles the two models using Gmail's documented IMAP extensions
+(`X-GM-MSGID`, `X-GM-LABELS`) and standard IMAP commands on the local server.
+
+> Experimental, small, stdlib-only bridge. It is not affiliated with Google.
+> Gmail is a trademark of Google LLC. Test on a small account first.
+
+## What it does
+
+- **Gmail → local**: pulls new messages from Gmail `All Mail` into the local
+  folder corresponding to their labels (one message = one folder).
+- **Local → Gmail**: when a message is moved locally, updates the labels of the
+  **same** Gmail message (`STORE ±X-GM-LABELS`); no duplicate is created.
+- **Gmail label move → local**: if a message is re-labelled/archived in Gmail,
+  moves the local message to the matching folder.
+- **Local delete → Gmail Trash**: when a local message disappears from managed
+  folders, the Gmail message is moved to `[Gmail]/Trash` (recoverable for 30
+  days); it leaves `All Mail`.
+- **Fallback folder**: Gmail messages archived without a user label go to the
+  fallback folder (for example `Archive`).
+- **Safety check**: every run scans Gmail `All Mail` (the complete view) so
+  messages that slipped through are detected and pulled.
+- **Never permanently deletes** Gmail messages and never writes to `All Mail`.
+- **State**: SQLite mapping (`X-GM-MSGID` ↔ local message/folder), run journal
+  and audit log. **Dry-run** is supported.
+
+## Non-goals / limitations (v0.1)
+
+- No flag synchronization (`\Seen`, `\Starred`, etc.) after the initial copy.
+  Read/unread and star changes are not propagated.
+- **Sent folder is read-only**: Gmail `\Sent` is pulled to the local Sent
+  folder; local changes in Sent are not pushed back.
+- Only **one label per message** is represented locally. Priority is:
+  1. first matching `[[mapping]]` in config order,
+  2. `\Inbox`,
+  3. `\Sent`,
+  4. fallback folder.
+- Messages with multiple mapped labels follow the mapping order; local moves
+  enforce one managed label.
+- Gmail system labels `Important`, `Starred`, `Draft(s)`, `Spam`, `Trash` are
+  ignored or skipped (configurable `skip_gmail_labels`). Messages in
+  `Spam`/`Trash` are not in `All Mail` anyway.
+- **A local deletion is any managed message that disappears from all managed
+  folders.** Moving a message to an unmanaged local folder is therefore
+  treated as a deletion. Only configure folders you really use.
+- Gmail message deletion (moving to Gmail Trash) does **not** delete the local
+  archive copy; local archives keep messages after Gmail purge.
+- Gmail labels mapped in config are **not created automatically**; create them
+  in Gmail first.
+- Identity is `Message-ID` + `RFC822.SIZE`. Duplicate keys (several Gmail or
+  local messages with the same Message-ID and size) are skipped with a warning
+  instead of guessing.
+- No Gmail OAuth support: use an app password with `password_command`.
+- One account per configuration file.
+- Gmail IMAP extensions are proprietary and may evolve; this tool only uses
+  the documented `X-GM-EXT-1` attributes and standard IMAP.
+
+## Requirements
+
+- Python 3.11+ (stdlib only; `tomllib` included).
+- Gmail account with IMAP enabled and an app password (or a secret command
+  producing one).
+- Local IMAP server with `MOVE` (or `UIDPLUS` fallback) and TLS.
+- Gmail `All Mail` must be visible in IMAP (Settings → Labels → Show in IMAP
+  for “All Mail” / “Tous les messages”). Do **not** hide it.
+- Gmail setting “When I mark a message as deleted…” does not need changing;
+  this tool uses `X-GM-LABELS` explicitly.
+
+## Install
+
+```bash
+python3 -m pip install .
+# or run from checkout:
+PYTHONPATH=src python3 -m gmail_imap_bridge --help
+```
+
+## Configuration
+
+Copy `config.example.toml` to a private path (for example
+`~/.config/gmail-imap-bridge/config.toml`) and adapt it.
+
+Key points:
+
+- `password_command` must print the password on stdout. Prefer a password
+  manager or a secret helper; never put a plaintext password in the TOML or in
+  command arguments. The command is run via `sh -c`.
+- `tls_ca_file` can pin a private CA; keep `tls_verify = true` unless you know
+  why you disable it.
+- `[[mapping]]` entries are ordered by priority. `gmail` is the Gmail label
+  name (Unicode, no `[Gmail]/` prefix); `local` is the local IMAP folder name.
+- `folders.inbox`, `folders.sent`, `folders.fallback` are local folder names.
+- `state_path` is private runtime state; it is ignored by Git. Use a path
+  outside the repository if you configure it in a shared checkout.
+- `limits` caps per-run actions and pulled bytes.
+
+Example minimal mapping:
+
+```toml
+[folders]
+inbox = "INBOX"
+sent = "Sent"
+fallback = "Archive"
+
+[[mapping]]
+gmail = "Projects/Alpha"
+local = "Projects/Alpha"
+
+[[mapping]]
+gmail = "Admin/Taxes"
+local = "Admin/Taxes"
+```
+
+## Usage
+
+```bash
+gmail-imap-bridge --config ~/.config/gmail-imap-bridge/config.toml sync --dry-run
+gmail-imap-bridge --config ~/.config/gmail-imap-bridge/config.toml sync
+gmail-imap-bridge --config ~/.config/gmail-imap-bridge/config.toml status
+```
+
+- Run `sync --dry-run` first; it reads both servers and prints the plan without
+  any IMAP or state change.
+- `sync` takes an exclusive state lock and refuses to run concurrently.
+- Exit code `0` on success (or deferred work due to limits), `1` on errors,
+  `2` on configuration errors.
+
+First run on an existing archive:
+
+1. Make sure local folders match the expected Gmail mapping (one folder per
+   message). Matching messages are adopted into the state DB.
+2. Messages present only in Gmail are planned as `pull`.
+3. Messages present only locally and mapped to a pushable folder are planned
+   as `push_labels` (local wins on bootstrap conflict).
+4. Check `--dry-run` output and the audit log before trusting a large account.
+
+## systemd example
+
+See `systemd/gmail-imap-bridge.service` and `systemd/gmail-imap-bridge.timer`.
+They assume the installed command and a per-user config path; adjust paths,
+user and frequency to your environment. Example frequency: every 15 minutes;
+for large archives increase the interval or limits.
+
+## Security and privacy
+
+- The repository contains no accounts, addresses, folder mappings, mail
+  exports or secrets. Keep your config and state private.
+- Report vulnerabilities privately via GitHub Security Advisories: see
+  [`SECURITY.md`](SECURITY.md).
+- Passwords are obtained at runtime from `password_command` and are never
+  logged. Avoid literal secrets in config files.
+- Logs contain Gmail message IDs, Message-IDs, folder names and byte counts,
+  never message bodies or credentials.
+- SQLite state and its directory are created with owner-only permissions
+  (`0700` directory, `0600` database) where the OS allows it.
+
+## Development
+
+```bash
+ruff check .
+ruff format --check .
+PYTHONPATH=src python3 -m unittest discover -s tests -v
+gitleaks detect --source . --config .gitleaks.toml --redact
+```
+
+`.gitleaks.toml` adds generic PII patterns (emails, private IPs, local
+paths/internal hosts) on top of Gitleaks default secret rules. A private
+watchlist (names/addresses) must stay **outside** the repository, e.g. via a
+local Git setting and a pre-commit hook:
+
+```bash
+git config --local pii.watchlist ~/.config/gmail-imap-bridge/watchlist.txt
+```
+
+See `AGENTS.md` for layout and safety invariants.
+
+## License
+
+MIT — see `LICENSE`.

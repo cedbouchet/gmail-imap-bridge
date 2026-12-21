@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gmail-imap-bridge"
+version = "0.1.0"
+description = "Two-way sync between Gmail labels and standard IMAP folders"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "gmail-imap-bridge contributors" }]
+keywords = ["imap", "gmail", "dovecot", "sync", "maildir"]
+classifiers = [
+    "Environment :: Console",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Communications :: Email",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/cedbouchet/gmail-imap-bridge"
+Repository = "https://github.com/cedbouchet/gmail-imap-bridge"
+Issues = "https://github.com/cedbouchet/gmail-imap-bridge/issues"
+
+[project.scripts]
+gmail-imap-bridge = "gmail_imap_bridge.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

@@ -1,0 +1,39 @@
+# Generic example — copy to config.toml (ignored by Git) and adapt.
+
+state_path = "state/bridge.sqlite3"
+skip_gmail_labels = ["\\Draft", "\\Drafts", "\\Junk", "\\Trash"]
+
+[gmail]
+host = "imap.gmail.com"
+port = 993
+username = "alice@example.com"
+password_command = "pass show mail/gmail-app-password"
+tls = true
+tls_verify = true
+
+[local]
+host = "mail.example.net"
+port = 993
+username = "alice"
+password_command = "pass show mail/local-imap"
+tls = true
+tls_verify = true
+# tls_ca_file = "/etc/ssl/certs/local-imap-ca.pem"
+
+[folders]
+inbox = "INBOX"
+sent = "Sent"
+fallback = "Archive"
+
+[[mapping]]
+gmail = "Projects/Alpha"
+local = "Projects/Alpha"
+
+[[mapping]]
+gmail = "Admin/Taxes"
+local = "Admin/Taxes"
+
+[limits]
+max_pull_per_run = 200
+max_pull_bytes_per_run = 104857600
+max_actions_per_run = 500

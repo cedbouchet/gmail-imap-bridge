@@ -1,0 +1,194 @@
+import unittest
+from pathlib import Path
+
+from gmail_imap_bridge.config import Config, Folders, Mapping, ServerConfig
+from gmail_imap_bridge.plan import (
+    GmailEntry,
+    LocalEntry,
+    compute_target,
+    plan_reconcile,
+)
+from gmail_imap_bridge.state import MessageState
+
+
+def make_config() -> Config:
+    server = ServerConfig(
+        host="example.net",
+        port=993,
+        username="alice",
+        password_command="true",
+    )
+    return Config(
+        gmail=server,
+        local=server,
+        folders=Folders(inbox="INBOX", sent="Sent", fallback="Archive"),
+        mappings=(
+            Mapping(gmail="Projects/Alpha", local="Projects/Alpha"),
+            Mapping(gmail="Admin/Taxes", local="Admin/Taxes"),
+        ),
+        skip_gmail_labels=("\\Draft", "\\Drafts", "\\Junk", "\\Trash"),
+        state_path=Path("/tmp/unused.sqlite"),
+    )
+
+
+def gm(
+    gm_id: str,
+    *,
+    labels: tuple[str, ...],
+    message_id: str | None = None,
+    size: int = 100,
+    uid: int = 1,
+    config: Config | None = None,
+) -> GmailEntry:
+    config = config or make_config()
+    target, kind = compute_target(labels, config)
+    return GmailEntry(
+        gm_msgid=gm_id,
+        message_id=message_id or f"<{gm_id}@example.com>",
+        size=size,
+        uid=uid,
+        labels=labels,
+        flags=(),
+        target_folder=target,
+        target_kind=kind,
+    )
+
+
+def local(
+    folder: str,
+    *,
+    message_id: str,
+    size: int = 100,
+    uid: int = 1,
+) -> LocalEntry:
+    return LocalEntry(
+        folder=folder,
+        uid=uid,
+        message_id=message_id,
+        size=size,
+        flags=(),
+    )
+
+
+def state_row(entry: GmailEntry, local_folder: str) -> MessageState:
+    return MessageState(
+        gm_msgid=entry.gm_msgid,
+        message_id=entry.message_id,
+        size=entry.size,
+        local_folder=local_folder,
+        gmail_target=local_folder,
+        gmail_labels=entry.labels,
+        updated_at="2026-01-01T00:00:00+00:00",
+    )
+
+
+class TargetTests(unittest.TestCase):
+    def test_target_priority(self) -> None:
+        config = make_config()
+        self.assertEqual(
+            compute_target(("\\Inbox", "Admin/Taxes"), config), ("Admin/Taxes", "mapping")
+        )
+        self.assertEqual(compute_target(("\\Inbox",), config), ("INBOX", "inbox"))
+        self.assertEqual(compute_target(("\\Sent",), config), ("Sent", "sent"))
+        self.assertEqual(compute_target(("\\Important",), config), ("Archive", "fallback"))
+        self.assertEqual(compute_target(("\\Draft", "\\Inbox"), config), (None, "skip"))
+
+
+class PlanTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.config = make_config()
+
+    def test_new_gmail_message_is_pulled(self) -> None:
+        entry = gm("1", labels=("\\Inbox",), config=self.config)
+        plan = plan_reconcile(self.config, {"1": entry}, [], {})
+        self.assertEqual([a.kind for a in plan.actions], ["pull"])
+        self.assertEqual(plan.actions[0].target_folder, "INBOX")
+
+    def test_unlabelled_archived_goes_to_fallback(self) -> None:
+        entry = gm("1", labels=("\\Important",), config=self.config)
+        plan = plan_reconcile(self.config, {"1": entry}, [], {})
+        self.assertEqual(plan.actions[0].target_folder, "Archive")
+
+    def test_existing_local_matching_target_is_adopted(self) -> None:
+        entry = gm("1", labels=("Projects/Alpha",), config=self.config)
+        entries = [local("Projects/Alpha", message_id=entry.message_id)]
+        plan = plan_reconcile(self.config, {"1": entry}, entries, {})
+        self.assertEqual([a.kind for a in plan.actions], ["adopt"])
+
+    def test_local_move_pushes_labels(self) -> None:
+        entry = gm("1", labels=("\\Inbox",), config=self.config)
+        entries = [local("Admin/Taxes", message_id=entry.message_id)]
+        state = {"1": state_row(entry, "INBOX")}
+        plan = plan_reconcile(self.config, {"1": entry}, entries, state)
+        self.assertEqual([a.kind for a in plan.actions], ["push_labels"])
+        self.assertEqual(plan.actions[0].target_folder, "Admin/Taxes")
+
+    def test_gmail_label_move_moves_local(self) -> None:
+        entry = gm("1", labels=("Admin/Taxes",), config=self.config)
+        entries = [local("INBOX", message_id=entry.message_id, uid=7)]
+        state = {"1": state_row(entry, "INBOX")}
+        # Existing state came from an INBOX target; Gmail changed to a label.
+        state["1"] = MessageState(
+            gm_msgid="1",
+            message_id=entry.message_id,
+            size=entry.size,
+            local_folder="INBOX",
+            gmail_target="INBOX",
+            gmail_labels=("\\Inbox",),
+            updated_at="2026-01-01T00:00:00+00:00",
+        )
+        plan = plan_reconcile(self.config, {"1": entry}, entries, state)
+        self.assertEqual([a.kind for a in plan.actions], ["move_local"])
+        self.assertEqual(plan.actions[0].source_folder, "INBOX")
+        self.assertEqual(plan.actions[0].target_folder, "Admin/Taxes")
+
+    def test_conflict_local_wins(self) -> None:
+        entry = gm("1", labels=("Admin/Taxes",), config=self.config)
+        entries = [local("Projects/Alpha", message_id=entry.message_id)]
+        state = {"1": state_row(entry, "INBOX")}
+        plan = plan_reconcile(self.config, {"1": entry}, entries, state)
+        self.assertEqual([a.kind for a in plan.actions], ["push_labels"])
+        self.assertEqual(plan.actions[0].target_folder, "Projects/Alpha")
+        self.assertIn("local wins", plan.actions[0].note)
+
+    def test_local_deletion_trashes_gmail(self) -> None:
+        entry = gm("1", labels=("\\Inbox",), config=self.config)
+        state = {"1": state_row(entry, "INBOX")}
+        plan = plan_reconcile(self.config, {"1": entry}, [], state)
+        self.assertEqual([a.kind for a in plan.actions], ["trash_gmail"])
+
+    def test_gmail_deletion_only_drops_state(self) -> None:
+        entry = gm("1", labels=("\\Inbox",), config=self.config)
+        state = {"1": state_row(entry, "INBOX")}
+        entries = [local("INBOX", message_id=entry.message_id)]
+        plan = plan_reconcile(self.config, {}, entries, state)
+        self.assertEqual([a.kind for a in plan.actions], ["drop_state"])
+
+    def test_sent_is_pull_only(self) -> None:
+        entry = gm("1", labels=("\\Sent",), message_id="<sent@example.com>", config=self.config)
+        entries = [local("INBOX", message_id=entry.message_id)]
+        plan = plan_reconcile(self.config, {"1": entry}, entries, {})
+        self.assertEqual([a.kind for a in plan.actions], ["move_local"])
+        self.assertEqual(plan.actions[0].target_folder, "Sent")
+
+    def test_duplicate_message_id_size_is_skipped(self) -> None:
+        first = gm(
+            "1", labels=("\\Inbox",), message_id="<dup@example.com>", size=50, config=self.config
+        )
+        second = gm(
+            "2", labels=("\\Inbox",), message_id="<dup@example.com>", size=50, config=self.config
+        )
+        plan = plan_reconcile(self.config, {"1": first, "2": second}, [], {})
+        self.assertEqual({a.kind for a in plan.actions}, {"warn"})
+        self.assertEqual(plan.counts.get("warn"), 2)
+
+    def test_no_change_no_action(self) -> None:
+        entry = gm("1", labels=("\\Inbox",), config=self.config)
+        entries = [local("INBOX", message_id=entry.message_id)]
+        state = {"1": state_row(entry, "INBOX")}
+        plan = plan_reconcile(self.config, {"1": entry}, entries, state)
+        self.assertEqual(plan.actions, ())
+
+
+if __name__ == "__main__":
+    unittest.main()
