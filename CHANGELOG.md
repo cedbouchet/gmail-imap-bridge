@@ -1,3 +1,11 @@
+Unreleased
+----------
+
+- `create_missing_folders` option: automatically create missing mapped and
+  fallback local IMAP folders (and subscribe them) before sync; dry-run only
+  reports planned creations. Never creates Gmail labels; pushes to a missing
+  mapped Gmail label fail with a clear error instead of creating it implicitly.
+
 0.2.0 (2026-12-22)
 ------------------
 

@@ -450,12 +450,19 @@ class ImapClient:
 
     def create_mailbox(self, unicode_name: str) -> None:
         conn = self._require_conn()
+        quoted = quote_mailbox(unicode_name)
         try:
-            status, _ = conn.create(quote_mailbox(unicode_name))
+            status, _ = conn.create(quoted)
         except (OSError, imaplib.IMAP4.error) as exc:
             raise ImapError(f"{self.role}: CREATE failed: {exc}") from exc
         if status != "OK":
             raise ImapError(f"{self.role}: CREATE returned {status}")
+        try:
+            status, _ = conn.subscribe(quoted)
+        except (OSError, imaplib.IMAP4.error) as exc:
+            raise ImapError(f"{self.role}: SUBSCRIBE failed: {exc}") from exc
+        if status != "OK":
+            raise ImapError(f"{self.role}: SUBSCRIBE returned {status}")
 
 
 def find_special_folder(folders: list[FolderListing], attribute: str) -> FolderListing | None:

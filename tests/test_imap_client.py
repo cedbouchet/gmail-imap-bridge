@@ -1,6 +1,9 @@
+import logging
 import unittest
 
+from gmail_imap_bridge.config import ServerConfig
 from gmail_imap_bridge.imap_client import (
+    ImapClient,
     ImapError,
     _format_label_spec,
     find_special_folder,
@@ -69,6 +72,59 @@ class LabelSpecTests(unittest.TestCase):
         self.assertEqual(find_special_folder(folders, "\\All").wire_name, "[Gmail]/All Mail")
         self.assertEqual(find_special_folder(folders, "\\Trash").wire_name, "[Gmail]/Trash")
         self.assertIsNone(find_special_folder(folders, "\\Sent"))
+
+
+class CreateMailboxTests(unittest.TestCase):
+    def test_create_then_subscribe(self) -> None:
+        calls: list[tuple[str, str]] = []
+
+        class FakeConn:
+            def create(self, name: str) -> tuple[str, list[bytes]]:
+                calls.append(("create", name))
+                return "OK", []
+
+            def subscribe(self, name: str) -> tuple[str, list[bytes]]:
+                calls.append(("subscribe", name))
+                return "OK", []
+
+        client = ImapClient(
+            "local",
+            ServerConfig(
+                host="mail.example.net",
+                port=993,
+                username="alice",
+                password_command="true",
+            ),
+            logging.getLogger("test"),
+        )
+        client.conn = FakeConn()  # type: ignore[assignment]
+        client.create_mailbox("Projets/Alpha")
+        self.assertEqual(
+            calls,
+            [("create", '"Projets/Alpha"'), ("subscribe", '"Projets/Alpha"')],
+        )
+
+    def test_create_subscribe_failure_is_reported(self) -> None:
+        class FakeConn:
+            def create(self, name: str) -> tuple[str, list[bytes]]:
+                return "OK", []
+
+            def subscribe(self, name: str) -> tuple[str, list[bytes]]:
+                return "NO", []
+
+        client = ImapClient(
+            "local",
+            ServerConfig(
+                host="mail.example.net",
+                port=993,
+                username="alice",
+                password_command="true",
+            ),
+            logging.getLogger("test"),
+        )
+        client.conn = FakeConn()  # type: ignore[assignment]
+        with self.assertRaises(ImapError):
+            client.create_mailbox("Projets/Alpha")
 
 
 if __name__ == "__main__":

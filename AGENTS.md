@@ -29,6 +29,7 @@ Guidance for maintainers and automated contributors.
 - Gmail safety invariants:
   - never expunge messages on Gmail;
   - never write to Gmail `All Mail`;
+  - never create Gmail labels automatically (create them in Gmail first);
   - delete locally means move the Gmail message to Trash, never permanent delete;
   - one user label per message;
   - do not remove Gmail system labels other than `\Inbox` when archiving.

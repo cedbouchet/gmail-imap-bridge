@@ -12,6 +12,7 @@ from .imap_client import (
     ImapError,
     find_special_folder,
 )
+from .imap_utf7 import FolderListing
 from .incremental import gmail_sync, local_entries_from_maps, scan_local_maps
 from .plan import PlanAction, managed_folders, plan_reconcile
 from .state import State
@@ -21,24 +22,60 @@ class BridgeError(RuntimeError):
     """Raised when the bridge cannot complete a run safely."""
 
 
-def _folder_wire_map(config: Config, local: ImapClient, logger: logging.Logger) -> dict[str, str]:
-    listings = local.list_folders()
+def _creatable_local_folders(config: Config) -> set[str]:
+    """Local folders the bridge may create: mappings and the fallback folder."""
+    return {config.folders.fallback} | {mapping.local for mapping in config.mappings}
+
+
+def _folder_entries(listings: list[FolderListing]) -> dict[str, str]:
     names: dict[str, str] = {}
     for folder in listings:
         if any(attr.lower() == "\\noselect" for attr in folder.attributes):
             continue
         names[folder.name] = folder.wire_name
-    result: dict[str, str] = {}
-    for name in sorted(managed_folders(config)):
-        wire = names.get(name)
-        if wire is None:
-            raise BridgeError(f"local IMAP folder not found: {name}")
-        result[name] = wire
+    return names
+
+
+def _prepare_local_folders(
+    config: Config,
+    local: ImapClient,
+    logger: logging.Logger,
+    *,
+    dry_run: bool,
+) -> tuple[dict[str, str], list[str], list[str]]:
+    """Map managed local folders to wire names, optionally creating missing ones.
+
+    Only fallback and mapped folders are created; INBOX and Sent are expected
+    to exist. Returns (folder_wires, created, planned_creations).
+    """
+    names = _folder_entries(local.list_folders())
+    managed = managed_folders(config)
+    missing = sorted(managed - set(names))
+    created: list[str] = []
+    planned: list[str] = []
+    if missing and config.create_missing_folders:
+        creatable = _creatable_local_folders(config)
+        for name in sorted(set(missing) & creatable):
+            if dry_run:
+                logger.info("dry-run: would create local folder %s", name)
+                planned.append(name)
+                continue
+            local.create_mailbox(name)
+            logger.info("created local folder %s", name)
+            created.append(name)
+        if created:
+            names = _folder_entries(local.list_folders())
+            missing = sorted(managed - set(names))
+    allowed_missing = set(planned)
+    unresolved = [name for name in missing if name not in allowed_missing]
+    if unresolved:
+        raise BridgeError(f"local IMAP folder not found: {unresolved[0]}")
+    result = {name: names[name] for name in sorted(managed) if name in names}
     logger.debug("local folders: %s", ", ".join(sorted(result)))
-    return result
+    return result, created, planned
 
 
-def _gmail_special_wires(gmail: ImapClient) -> tuple[str, str]:
+def _gmail_special_wires(gmail: ImapClient) -> tuple[str, str, set[str]]:
     listings = gmail.list_folders()
     all_mail = find_special_folder(listings, "\\All")
     trash = find_special_folder(listings, "\\Trash")
@@ -46,7 +83,7 @@ def _gmail_special_wires(gmail: ImapClient) -> tuple[str, str]:
         raise BridgeError("Gmail special folder \\All not found")
     if trash is None:
         raise BridgeError("Gmail special folder \\Trash not found")
-    return all_mail.wire_name, trash.wire_name
+    return all_mail.wire_name, trash.wire_name, {folder.name for folder in listings}
 
 
 def _desired_gmail_labels(config: Config, local_folder: str) -> tuple[str | None, bool]:
@@ -105,6 +142,7 @@ class Executor:
         self.dry_run = dry_run
         self.folder_wires: dict[str, str] = {}
         self.all_mail_wire = ""
+        self.gmail_labels: set[str] | None = None
         self.action_budget = config.max_actions_per_run
         self.pull_count = 0
         self.pull_bytes = 0
@@ -112,9 +150,15 @@ class Executor:
         self.errors = 0
         self.deferred = 0
 
-    def prepare(self, folder_wires: dict[str, str], all_mail_wire: str) -> None:
+    def prepare(
+        self,
+        folder_wires: dict[str, str],
+        all_mail_wire: str,
+        gmail_labels: set[str] | None = None,
+    ) -> None:
         self.folder_wires = folder_wires
         self.all_mail_wire = all_mail_wire
+        self.gmail_labels = gmail_labels
 
     def _take_action_budget(self, action: PlanAction) -> bool:
         if action.kind not in {"pull", "move_local", "push_labels", "trash_gmail"}:
@@ -251,11 +295,19 @@ class Executor:
         if action.kind == "push_labels":
             if action.gm_msgid is None or action.target_folder is None:
                 raise BridgeError("incomplete push_labels action")
+            desired_label, desired_inbox = _desired_gmail_labels(self.config, action.target_folder)
+            if (
+                desired_label is not None
+                and self.gmail_labels is not None
+                and desired_label not in self.gmail_labels
+            ):
+                raise BridgeError(
+                    f"Gmail label not found: {desired_label!r}; create it in Gmail first"
+                )
             uid = self.gmail.gmail_find_uid(self.all_mail_wire, action.gm_msgid)
             if uid is None:
                 raise ImapError("Gmail message not found before label update")
             actual = self.gmail.gmail_get_labels(self.all_mail_wire, uid)
-            desired_label, desired_inbox = _desired_gmail_labels(self.config, action.target_folder)
             managed = {mapping.gmail for mapping in self.config.mappings}
             add: set[str] = set()
             remove: set[str] = set()
@@ -310,8 +362,21 @@ def run_sync(config: Config, *, dry_run: bool, logger: logging.Logger, full: boo
     exit_code = 1
     try:
         with gmail, local:
-            all_mail_wire, _trash_wire = _gmail_special_wires(gmail)
-            folder_wires = _folder_wire_map(config, local, logger)
+            all_mail_wire, _trash_wire, gmail_labels = _gmail_special_wires(gmail)
+            missing_gmail_labels = sorted(
+                {mapping.gmail for mapping in config.mappings} - gmail_labels
+            )
+            for label in missing_gmail_labels:
+                logger.warning(
+                    "Gmail label not found: %s (create it in Gmail; pushes to it will fail)",
+                    label,
+                )
+            folder_wires, created_folders, planned_folder_creations = _prepare_local_folders(
+                config,
+                local,
+                logger,
+                dry_run=dry_run,
+            )
             state_rows = state.get_messages()
             local_maps = scan_local_maps(
                 config,
@@ -339,7 +404,7 @@ def run_sync(config: Config, *, dry_run: bool, logger: logging.Logger, full: boo
             if not dry_run:
                 run_id = state.start_run("sync-full" if full else "sync")
             executor = Executor(config, gmail, local, state, run_id, logger, dry_run=dry_run)
-            executor.prepare(folder_wires, all_mail_wire)
+            executor.prepare(folder_wires, all_mail_wire, gmail_labels)
             for action in plan.actions:
                 executor.apply(action)
             state.commit()
@@ -371,6 +436,9 @@ def run_sync(config: Config, *, dry_run: bool, logger: logging.Logger, full: boo
                 "deferred": executor.deferred,
                 "pull_bytes": executor.pull_bytes,
                 "full": full,
+                "created_folders": created_folders,
+                "planned_create_folders": planned_folder_creations,
+                "missing_gmail_labels": missing_gmail_labels,
             }
             logger.info("summary: %s", summary)
             state.finish_run(run_id, status, summary)

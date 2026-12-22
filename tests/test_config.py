@@ -45,6 +45,25 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.mappings[0].gmail, "Projects/Alpha")
         self.assertIn("\\Draft", config.skip_gmail_labels)
         self.assertEqual(config.max_pull_per_run, 200)
+        self.assertFalse(config.create_missing_folders)
+
+    def test_create_missing_folders(self) -> None:
+        content = BASE.replace(
+            'state_path = "state/bridge.sqlite3"',
+            'state_path = "state/bridge.sqlite3"\ncreate_missing_folders = true',
+        )
+        path = self._write(content)
+        config = load_config(path)
+        self.assertTrue(config.create_missing_folders)
+
+    def test_invalid_create_missing_folders(self) -> None:
+        content = BASE.replace(
+            'state_path = "state/bridge.sqlite3"',
+            'state_path = "state/bridge.sqlite3"\ncreate_missing_folders = "yes"',
+        )
+        path = self._write(content)
+        with self.assertRaises(ConfigError):
+            load_config(path)
 
     def test_ignore_gm_msgids(self) -> None:
         content = BASE.replace(

@@ -24,6 +24,11 @@ tool reconciles the two models using Gmail's documented IMAP extensions
   days); it leaves `All Mail`.
 - **Fallback folder**: Gmail messages archived without a user label go to the
   fallback folder (for example `Archive`).
+- **Local folder creation**: with `create_missing_folders = true`, missing
+  mapped folders and the fallback folder are created on the local IMAP server
+  (and subscribed) before sync. `INBOX` and `Sent` are never created, and
+  Gmail labels are never created: create labels in Gmail first, otherwise the
+  run reports a clear error when a push needs the missing label.
 - **Incremental by default**: local folders compare UIDVALIDITY/UID lists only;
   Gmail uses UID list diff + `CONDSTORE` `CHANGEDSINCE` for label changes.
   Headers are fetched only for new messages, never for the whole mailbox on
@@ -104,6 +109,10 @@ Key points:
 - `[[mapping]]` entries are ordered by priority. `gmail` is the Gmail label
   name (Unicode, no `[Gmail]/` prefix); `local` is the local IMAP folder name.
 - `folders.inbox`, `folders.sent`, `folders.fallback` are local folder names.
+- `create_missing_folders` (default `false`): create missing local folders for
+  configured `[[mapping]]` entries and the fallback folder. Local `INBOX` and
+  `Sent` must already exist. Gmail labels are never created automatically;
+  create them in Gmail first.
 - `ignore_gm_msgids` (optional) parks specific Gmail messages by `X-GM-MSGID`
   without pulling or moving them.
 - `state_path` is private runtime state; it is ignored by Git. Use a path

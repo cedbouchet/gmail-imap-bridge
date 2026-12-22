@@ -2,6 +2,8 @@
 
 state_path = "state/bridge.sqlite3"
 skip_gmail_labels = ["\\Draft", "\\Drafts", "\\Junk", "\\Trash"]
+# Create missing mapped/fallback local folders (INBOX/Sent excluded; Gmail labels never created).
+create_missing_folders = false
 # Optional: park specific Gmail messages (X-GM-MSGID) without pulling or moving them.
 # ignore_gm_msgids = ["1234567890123456789"]
 

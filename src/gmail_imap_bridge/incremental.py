@@ -45,7 +45,10 @@ def scan_local_maps(
     key_index = _unique_key_index(state_rows)
     maps: dict[str, dict[int, str]] = {}
     for name in sorted(managed_folders(config)):
-        wire = folder_wires[name]
+        wire = folder_wires.get(name)
+        if wire is None:
+            logger.debug("local folder %s: missing (skipped)", name)
+            continue
         info = local.select_state(wire, readonly=True)
         folder_state = state.get_folder_sync(LOCAL_SIDE, name)
         if folder_state is None or folder_state.uidvalidity != info.uidvalidity:
