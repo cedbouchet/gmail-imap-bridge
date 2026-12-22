@@ -1,8 +1,8 @@
 # Generic example — copy to config.toml (ignored by Git) and adapt.
 
 state_path = "state/bridge.sqlite3"
-skip_gmail_labels = ["\\Draft", "\\Drafts", "\\Junk", "\\Trash"]
-# Create missing mapped/fallback local folders (INBOX/Sent excluded; Gmail labels never created).
+skip_gmail_labels = ["\\Draft", "\\Drafts", "\\Junk"]
+# Create missing mapped/fallback/trash local folders (INBOX/Sent excluded; Gmail labels never created).
 create_missing_folders = false
 # Optional: park specific Gmail messages (X-GM-MSGID) without pulling or moving them.
 # ignore_gm_msgids = ["1234567890123456789"]
@@ -28,6 +28,7 @@ tls_verify = true
 inbox = "INBOX"
 sent = "Sent"
 fallback = "Archive"
+trash = "Trash"
 
 [[mapping]]
 gmail = "Projects/Alpha"

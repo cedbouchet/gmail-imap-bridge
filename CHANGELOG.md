@@ -8,6 +8,11 @@ Unreleased
 - State hardening: migrate old `folder_sync` tables missing `highestmodseq`,
   guard `get_all_uid_maps()` against missing tables, and distinguish skipped
   Gmail messages from deleted ones in `drop_state` notes.
+- Trash mirror: add required `folders.trash` local folder. A tracked Gmail
+  message moved to Gmail Trash is moved locally to Trash; a local move to the
+  Trash folder moves the Gmail message to Trash; restoring on either side
+  restores the other. Gmail permanent deletion still keeps the local copy.
+  `\Trash` is no longer in the default `skip_gmail_labels`.
 
 0.2.0 (2026-12-22)
 ------------------

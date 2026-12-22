@@ -448,6 +448,10 @@ class ImapClient:
         if status != "OK":
             raise ImapError(f"{self.role}: trash STORE returned {status}")
 
+    def gmail_untrash(self, trash_wire: str, uid: int) -> None:
+        """Move a Gmail Trash message back to INBOX (Gmail ignores -X-GM-LABELS Trash)."""
+        self.move(trash_wire, uid, "INBOX")
+
     def create_mailbox(self, unicode_name: str) -> None:
         conn = self._require_conn()
         quoted = quote_mailbox(unicode_name)

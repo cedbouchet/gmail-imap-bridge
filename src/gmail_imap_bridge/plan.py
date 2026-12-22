@@ -72,7 +72,12 @@ def compute_target(labels: tuple[str, ...], config: Config) -> tuple[str | None,
 
 
 def managed_folders(config: Config) -> set[str]:
-    folders: set[str] = {config.folders.inbox, config.folders.sent, config.folders.fallback}
+    folders: set[str] = {
+        config.folders.inbox,
+        config.folders.sent,
+        config.folders.fallback,
+        config.folders.trash,
+    }
     folders.update(mapping.local for mapping in config.mappings)
     return folders
 
@@ -80,9 +85,10 @@ def managed_folders(config: Config) -> set[str]:
 def push_target(local_folder: str, folders: Folders, mappings: tuple[Mapping, ...]) -> str | None:
     """Return the expected local target after pushing a local folder to Gmail.
 
-    Returns None when the local folder cannot be pushed (Sent is read-only).
+    Returns None when the local folder cannot be pushed through labels (Sent is
+    read-only; Trash is handled through Gmail Trash actions).
     """
-    if local_folder == folders.sent:
+    if local_folder in {folders.sent, folders.trash}:
         return None
     if local_folder == folders.inbox:
         return folders.inbox
@@ -212,6 +218,18 @@ def plan_reconcile(
             if local_occ.folder == config.folders.sent:
                 actions.append(_warn(gm, "local message in Sent cannot be pushed; skipped"))
                 continue
+            if local_occ.folder == config.folders.trash:
+                actions.append(
+                    _state_action(
+                        "move_local",
+                        gm,
+                        target_folder=target,
+                        local_uid=local_occ.uid,
+                        source_folder=local_occ.folder,
+                        note="Gmail active message; restoring local copy from Trash",
+                    )
+                )
+                continue
             expected = push_target(local_occ.folder, config.folders, config.mappings)
             if expected is None:
                 actions.append(_warn(gm, f"local folder {local_occ.folder!r} is not pushable"))
@@ -239,6 +257,14 @@ def plan_reconcile(
                         note="restore missing local Sent message",
                     )
                 )
+            elif target == config.folders.trash:
+                actions.append(
+                    _state_action(
+                        "drop_state",
+                        gm,
+                        note="local trash message deleted",
+                    )
+                )
             else:
                 actions.append(
                     _state_action(
@@ -252,6 +278,31 @@ def plan_reconcile(
         local_folder = local_occ.folder
         local_changed = local_folder != state_row.local_folder
         gmail_changed = target != state_row.gmail_target
+
+        if local_folder == config.folders.trash and target == config.folders.trash:
+            if local_changed or gmail_changed:
+                actions.append(
+                    _state_action(
+                        "adopt",
+                        gm,
+                        target_folder=config.folders.trash,
+                        note="both sides in Trash",
+                    )
+                )
+            continue
+
+        if local_folder == config.folders.trash and local_changed:
+            actions.append(
+                _state_action(
+                    "trash_gmail",
+                    gm,
+                    target_folder=config.folders.trash,
+                    source_folder=config.folders.trash,
+                    local_uid=local_occ.uid,
+                    note="local move to Trash",
+                )
+            )
+            continue
 
         if sent_source:
             if local_folder != target:
@@ -320,6 +371,7 @@ def plan_reconcile(
             if local_folder == target:
                 actions.append(_state_action("adopt", gm, target_folder=target))
             else:
+                note = "Gmail Trash" if gm.target_kind == "trash" else "Gmail label change"
                 actions.append(
                     _state_action(
                         "move_local",
@@ -327,7 +379,7 @@ def plan_reconcile(
                         target_folder=target,
                         local_uid=local_occ.uid,
                         source_folder=local_folder,
-                        note="Gmail label change",
+                        note=note,
                     )
                 )
             continue

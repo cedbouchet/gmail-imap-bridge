@@ -19,16 +19,18 @@ tool reconciles the two models using Gmail's documented IMAP extensions
   **same** Gmail message (`STORE ±X-GM-LABELS`); no duplicate is created.
 - **Gmail label move → local**: if a message is re-labelled/archived in Gmail,
   moves the local message to the matching folder.
-- **Local delete → Gmail Trash**: when a local message disappears from managed
-  folders, the Gmail message is moved to `[Gmail]/Trash` (recoverable for 30
-  days); it leaves `All Mail`.
+- **Trash is mirrored**: a tracked Gmail message moved to Gmail Trash is moved
+  to the local `folders.trash` folder; moving it locally to that folder moves
+  the Gmail message to Trash, and restoring it on either side restores the
+  other. A local deletion (message removed from all managed folders) still
+  moves the Gmail message to `[Gmail]/Trash`.
 - **Fallback folder**: Gmail messages archived without a user label go to the
   fallback folder (for example `Archive`).
 - **Local folder creation**: with `create_missing_folders = true`, missing
-  mapped folders and the fallback folder are created on the local IMAP server
-  (and subscribed) before sync. `INBOX` and `Sent` are never created, and
-  Gmail labels are never created: create labels in Gmail first, otherwise the
-  run reports a clear error when a push needs the missing label.
+  mapped folders, the fallback folder and the Trash folder are created on the
+  local IMAP server (and subscribed) before sync. `INBOX` and `Sent` are never
+  created, and Gmail labels are never created: create labels in Gmail first,
+  otherwise the run reports a clear error when a push needs the missing label.
 - **Incremental by default**: local folders compare UIDVALIDITY/UID lists only;
   Gmail uses UID list diff + `CONDSTORE` `CHANGEDSINCE` for label changes.
   Headers are fetched only for new messages, never for the whole mailbox on
@@ -57,14 +59,15 @@ tool reconciles the two models using Gmail's documented IMAP extensions
   4. fallback folder.
 - Messages with multiple mapped labels follow the mapping order; local moves
   enforce one managed label.
-- Gmail system labels `Important`, `Starred`, `Draft(s)`, `Spam`, `Trash` are
-  ignored or skipped (configurable `skip_gmail_labels`). Messages in
-  `Spam`/`Trash` are not in `All Mail` anyway.
+- Gmail system labels `Important`, `Starred`, `Draft(s)` and `Spam` are
+  ignored or skipped (configurable `skip_gmail_labels`). Drafts and Spam are
+  not mirrored.
 - **A local deletion is any managed message that disappears from all managed
   folders.** Moving a message to an unmanaged local folder is therefore
   treated as a deletion. Only configure folders you really use.
-- Gmail message deletion (moving to Gmail Trash) does **not** delete the local
-  archive copy; local archives keep messages after Gmail purge.
+- Gmail **permanent deletion / purge** (message absent from Gmail `All Mail`
+  and Trash) does **not** delete the local archive copy; local archives keep
+  messages after Gmail purge. Only an explicit move to Trash is mirrored.
 - Gmail labels mapped in config are **not created automatically**; create them
   in Gmail first.
 - Identity is `Message-ID` + `RFC822.SIZE`. Duplicate keys (several Gmail or
@@ -108,11 +111,12 @@ Key points:
   why you disable it.
 - `[[mapping]]` entries are ordered by priority. `gmail` is the Gmail label
   name (Unicode, no `[Gmail]/` prefix); `local` is the local IMAP folder name.
-- `folders.inbox`, `folders.sent`, `folders.fallback` are local folder names.
+- `folders.inbox`, `folders.sent`, `folders.fallback`, `folders.trash` are
+  local folder names (`trash` receives Gmail Trash moves).
 - `create_missing_folders` (default `false`): create missing local folders for
-  configured `[[mapping]]` entries and the fallback folder. Local `INBOX` and
-  `Sent` must already exist. Gmail labels are never created automatically;
-  create them in Gmail first.
+  configured `[[mapping]]` entries, the fallback folder and the Trash folder.
+  Local `INBOX` and `Sent` must already exist. Gmail labels are never created
+  automatically; create them in Gmail first.
 - `ignore_gm_msgids` (optional) parks specific Gmail messages by `X-GM-MSGID`
   without pulling or moving them.
 - `state_path` is private runtime state; it is ignored by Git. Use a path
@@ -126,6 +130,7 @@ Example minimal mapping:
 inbox = "INBOX"
 sent = "Sent"
 fallback = "Archive"
+trash = "Trash"
 
 [[mapping]]
 gmail = "Projects/Alpha"

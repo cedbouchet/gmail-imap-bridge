@@ -35,6 +35,7 @@ class Folders:
     inbox: str
     sent: str
     fallback: str
+    trash: str
 
 
 @dataclass(frozen=True)
@@ -52,7 +53,7 @@ class Config:
     max_actions_per_run: int = 500
 
 
-DEFAULT_SKIP_LABELS = ("\\Draft", "\\Drafts", "\\Junk", "\\Trash")
+DEFAULT_SKIP_LABELS = ("\\Draft", "\\Drafts", "\\Junk")
 
 
 def _require_table(data: dict[str, Any], key: str) -> dict[str, Any]:
@@ -133,9 +134,12 @@ def load_config(path: Path | str) -> Config:
         inbox=_str(folders_data, "inbox", "folders"),
         sent=_str(folders_data, "sent", "folders"),
         fallback=_str(folders_data, "fallback", "folders"),
+        trash=_str(folders_data, "trash", "folders"),
     )
-    if len({folders.inbox, folders.sent, folders.fallback}) != 3:
-        raise ConfigError("folders.inbox, folders.sent and folders.fallback must be distinct")
+    if len({folders.inbox, folders.sent, folders.fallback, folders.trash}) != 4:
+        raise ConfigError(
+            "folders.inbox, folders.sent, folders.fallback and folders.trash must be distinct"
+        )
 
     raw_mappings = data.get("mapping", [])
     if not isinstance(raw_mappings, list):
@@ -152,7 +156,7 @@ def load_config(path: Path | str) -> Config:
             raise ConfigError(f"duplicate Gmail label mapping: {gmail_label}")
         if local_folder in seen_local:
             raise ConfigError(f"duplicate local folder mapping: {local_folder}")
-        if local_folder in {folders.inbox, folders.sent, folders.fallback}:
+        if local_folder in {folders.inbox, folders.sent, folders.fallback, folders.trash}:
             raise ConfigError(
                 f"mapping local folder {local_folder!r} conflicts with a special folder"
             )

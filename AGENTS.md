@@ -31,5 +31,7 @@ Guidance for maintainers and automated contributors.
   - never write to Gmail `All Mail`;
   - never create Gmail labels automatically (create them in Gmail first);
   - delete locally means move the Gmail message to Trash, never permanent delete;
+  - Gmail Trash is mirrored to the local `folders.trash` folder (and back);
+  - Gmail permanent removal never deletes the local archive copy;
   - one user label per message;
   - do not remove Gmail system labels other than `\Inbox` when archiving.

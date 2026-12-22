@@ -21,6 +21,7 @@ password_command = "echo secret"
 inbox = "INBOX"
 sent = "Sent"
 fallback = "Archive"
+trash = "Trash"
 
 [[mapping]]
 gmail = "Projects/Alpha"
@@ -82,6 +83,14 @@ class ConfigTests(unittest.TestCase):
         path = self._write(content)
         with self.assertRaises(ConfigError):
             load_config(path)
+
+    def test_missing_or_duplicate_trash_folder(self) -> None:
+        missing = BASE.replace('trash = "Trash"\n', "")
+        with self.assertRaises(ConfigError):
+            load_config(self._write(missing))
+        duplicate = BASE.replace('trash = "Trash"', 'trash = "INBOX"')
+        with self.assertRaises(ConfigError):
+            load_config(self._write(duplicate))
 
     def test_duplicate_mapping(self) -> None:
         content = BASE + '\n[[mapping]]\ngmail = "Projects/Alpha"\nlocal = "Other"\n'

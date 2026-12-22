@@ -14,7 +14,7 @@ from .imap_client import (
 )
 from .imap_utf7 import FolderListing
 from .incremental import gmail_sync, local_entries_from_maps, scan_local_maps
-from .plan import PlanAction, managed_folders, plan_reconcile
+from .plan import GmailEntry, PlanAction, managed_folders, plan_reconcile
 from .state import State
 
 
@@ -23,8 +23,10 @@ class BridgeError(RuntimeError):
 
 
 def _creatable_local_folders(config: Config) -> set[str]:
-    """Local folders the bridge may create: mappings and the fallback folder."""
-    return {config.folders.fallback} | {mapping.local for mapping in config.mappings}
+    """Local folders the bridge may create: mappings, fallback and trash."""
+    return {config.folders.fallback, config.folders.trash} | {
+        mapping.local for mapping in config.mappings
+    }
 
 
 def _folder_entries(listings: list[FolderListing]) -> dict[str, str]:
@@ -45,8 +47,8 @@ def _prepare_local_folders(
 ) -> tuple[dict[str, str], list[str], list[str]]:
     """Map managed local folders to wire names, optionally creating missing ones.
 
-    Only fallback and mapped folders are created; INBOX and Sent are expected
-    to exist. Returns (folder_wires, created, planned_creations).
+    Only fallback, trash and mapped folders are created; INBOX and Sent are
+    expected to exist. Returns (folder_wires, created, planned_creations).
     """
     names = _folder_entries(local.list_folders())
     managed = managed_folders(config)
@@ -84,6 +86,47 @@ def _gmail_special_wires(gmail: ImapClient) -> tuple[str, str, set[str]]:
     if trash is None:
         raise BridgeError("Gmail special folder \\Trash not found")
     return all_mail.wire_name, trash.wire_name, {folder.name for folder in listings}
+
+
+def _tracked_trash_entries(
+    config: Config,
+    gmail: ImapClient,
+    trash_wire: str,
+    gmail_entries: dict[str, GmailEntry],
+    state_rows: dict[str, Any],
+    logger: logging.Logger,
+) -> dict[str, GmailEntry]:
+    """Find tracked messages that left All Mail for Gmail Trash."""
+    missing = [gm for gm in state_rows if gm not in gmail_entries]
+    if not missing:
+        return {}
+    info = gmail.select_state(trash_wire, readonly=True)
+    if info.exists == 0:
+        return {}
+    uid_by_gm: dict[str, int] = {}
+    if gmail.uid_search_all():
+        for message in gmail.fetch_gmail_labels_since(trash_wire, 0):
+            if message.gm_msgid is not None:
+                uid_by_gm[message.gm_msgid] = message.uid
+    entries: dict[str, GmailEntry] = {}
+    for gm in missing:
+        uid = uid_by_gm.get(gm)
+        if uid is None:
+            continue
+        row = state_rows[gm]
+        entries[gm] = GmailEntry(
+            gm_msgid=gm,
+            message_id=row.message_id,
+            size=row.size,
+            uid=uid,
+            labels=tuple(sorted(row.gmail_labels)),
+            flags=(),
+            target_folder=config.folders.trash,
+            target_kind="trash",
+        )
+    if entries:
+        logger.debug("gmail trash: %d tracked message(s)", len(entries))
+    return entries
 
 
 def _desired_gmail_labels(config: Config, local_folder: str) -> tuple[str | None, bool]:
@@ -142,6 +185,7 @@ class Executor:
         self.dry_run = dry_run
         self.folder_wires: dict[str, str] = {}
         self.all_mail_wire = ""
+        self.trash_wire = ""
         self.gmail_labels: set[str] | None = None
         self.action_budget = config.max_actions_per_run
         self.pull_count = 0
@@ -154,10 +198,12 @@ class Executor:
         self,
         folder_wires: dict[str, str],
         all_mail_wire: str,
+        trash_wire: str,
         gmail_labels: set[str] | None = None,
     ) -> None:
         self.folder_wires = folder_wires
         self.all_mail_wire = all_mail_wire
+        self.trash_wire = trash_wire
         self.gmail_labels = gmail_labels
 
     def _take_action_budget(self, action: PlanAction) -> bool:
@@ -305,6 +351,11 @@ class Executor:
                     f"Gmail label not found: {desired_label!r}; create it in Gmail first"
                 )
             uid = self.gmail.gmail_find_uid(self.all_mail_wire, action.gm_msgid)
+            if uid is None and self.trash_wire:
+                trash_uid = self.gmail.gmail_find_uid(self.trash_wire, action.gm_msgid)
+                if trash_uid is not None:
+                    self.gmail.gmail_untrash(self.trash_wire, trash_uid)
+                    uid = self.gmail.gmail_find_uid(self.all_mail_wire, action.gm_msgid)
             if uid is None:
                 raise ImapError("Gmail message not found before label update")
             actual = self.gmail.gmail_get_labels(self.all_mail_wire, uid)
@@ -340,14 +391,24 @@ class Executor:
         if action.kind == "trash_gmail":
             if action.gm_msgid is None:
                 raise BridgeError("incomplete trash_gmail action")
+            local_move = action.target_folder == self.config.folders.trash
             uid = self.gmail.gmail_find_uid(self.all_mail_wire, action.gm_msgid)
             if uid is not None:
                 self.gmail.gmail_trash(self.all_mail_wire, uid)
                 remaining = self.gmail.gmail_find_uid(self.all_mail_wire, action.gm_msgid)
                 if remaining is not None:
                     raise ImapError("Gmail Trash verification failed: message still in All Mail")
-            self.state.delete_message(action.gm_msgid)
-            self.logger.info("trashed Gmail message %s (local deletion)", action.gm_msgid)
+            if local_move:
+                self._upsert(
+                    action,
+                    self.config.folders.trash,
+                    self.config.folders.trash,
+                    action.gmail_labels,
+                )
+                self.logger.info("trashed Gmail message %s (local move to Trash)", action.gm_msgid)
+            else:
+                self.state.delete_message(action.gm_msgid)
+                self.logger.info("trashed Gmail message %s (local deletion)", action.gm_msgid)
             return
         raise BridgeError(f"unknown action kind: {action.kind}")
 
@@ -362,7 +423,7 @@ def run_sync(config: Config, *, dry_run: bool, logger: logging.Logger, full: boo
     exit_code = 1
     try:
         with gmail, local:
-            all_mail_wire, _trash_wire, gmail_labels = _gmail_special_wires(gmail)
+            all_mail_wire, trash_wire, gmail_labels = _gmail_special_wires(gmail)
             missing_gmail_labels = sorted(
                 {mapping.gmail for mapping in config.mappings} - gmail_labels
             )
@@ -398,13 +459,23 @@ def run_sync(config: Config, *, dry_run: bool, logger: logging.Logger, full: boo
                 persist=not dry_run,
                 logger=logger,
             )
+            gmail_entries.update(
+                _tracked_trash_entries(
+                    config,
+                    gmail,
+                    trash_wire,
+                    gmail_entries,
+                    state_rows,
+                    logger,
+                )
+            )
             logger.info("snapshot: gmail=%d local=%d", len(gmail_entries), len(local_entries))
             plan = plan_reconcile(config, gmail_entries, local_entries, state_rows)
             logger.info("plan: %s", dict(sorted(plan.counts.items())))
             if not dry_run:
                 run_id = state.start_run("sync-full" if full else "sync")
             executor = Executor(config, gmail, local, state, run_id, logger, dry_run=dry_run)
-            executor.prepare(folder_wires, all_mail_wire, gmail_labels)
+            executor.prepare(folder_wires, all_mail_wire, trash_wire, gmail_labels)
             for action in plan.actions:
                 executor.apply(action)
             state.commit()

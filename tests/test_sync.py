@@ -26,12 +26,12 @@ def make_config(*, create_missing_folders: bool = False) -> Config:
     return Config(
         gmail=server,
         local=server,
-        folders=Folders(inbox="INBOX", sent="Sent", fallback="Archive"),
+        folders=Folders(inbox="INBOX", sent="Sent", fallback="Archive", trash="Trash"),
         mappings=(
             Mapping(gmail="Projects/Alpha", local="Projects/Alpha"),
             Mapping(gmail="Admin/Taxes", local="Admin/Taxes"),
         ),
-        skip_gmail_labels=("\\Draft", "\\Drafts", "\\Junk", "\\Trash"),
+        skip_gmail_labels=("\\Draft", "\\Drafts", "\\Junk"),
         ignore_gm_msgids=(),
         state_path=Path("/tmp/unused.sqlite"),
         create_missing_folders=create_missing_folders,
@@ -62,24 +62,24 @@ class PrepareLocalFoldersTests(unittest.TestCase):
         wires, created, planned = _prepare_local_folders(
             config, local, logging.getLogger("test"), dry_run=False
         )
-        self.assertEqual(created, ["Admin/Taxes", "Archive"])
+        self.assertEqual(created, ["Admin/Taxes", "Archive", "Trash"])
         self.assertEqual(planned, [])
-        self.assertEqual(local.created, ["Admin/Taxes", "Archive"])
+        self.assertEqual(local.created, ["Admin/Taxes", "Archive", "Trash"])
         self.assertEqual(
             sorted(wires),
-            ["Admin/Taxes", "Archive", "INBOX", "Projects/Alpha", "Sent"],
+            ["Admin/Taxes", "Archive", "INBOX", "Projects/Alpha", "Sent", "Trash"],
         )
 
     def test_existing_folders_are_not_recreated(self) -> None:
         config = make_config(create_missing_folders=True)
-        local = FakeLocal(["INBOX", "Sent", "Projects/Alpha", "Admin/Taxes", "Archive"])
+        local = FakeLocal(["INBOX", "Sent", "Trash", "Projects/Alpha", "Admin/Taxes", "Archive"])
         wires, created, planned = _prepare_local_folders(
             config, local, logging.getLogger("test"), dry_run=False
         )
         self.assertEqual(created, [])
         self.assertEqual(planned, [])
         self.assertEqual(local.created, [])
-        self.assertEqual(len(wires), 5)
+        self.assertEqual(len(wires), 6)
 
     def test_disabled_option_keeps_strict_error(self) -> None:
         config = make_config(create_missing_folders=False)
@@ -95,20 +95,20 @@ class PrepareLocalFoldersTests(unittest.TestCase):
             config, local, logging.getLogger("test"), dry_run=True
         )
         self.assertEqual(created, [])
-        self.assertEqual(planned, ["Admin/Taxes", "Archive"])
+        self.assertEqual(planned, ["Admin/Taxes", "Archive", "Trash"])
         self.assertEqual(local.created, [])
         self.assertEqual(sorted(wires), ["INBOX", "Projects/Alpha", "Sent"])
 
     def test_inbox_and_sent_are_never_created(self) -> None:
         config = make_config(create_missing_folders=True)
-        local = FakeLocal(["Projects/Alpha", "Admin/Taxes", "Archive"])
+        local = FakeLocal(["Projects/Alpha", "Admin/Taxes", "Archive", "Trash"])
         with self.assertRaises(BridgeError):
             _prepare_local_folders(config, local, logging.getLogger("test"), dry_run=False)
         self.assertEqual(local.created, [])
 
     def test_noselect_folder_is_treated_as_missing(self) -> None:
         config = make_config(create_missing_folders=True)
-        local = FakeLocal(["INBOX", "Sent"])
+        local = FakeLocal(["INBOX", "Sent", "Trash"])
         local.folders.extend(
             [
                 listing("Projects/Alpha", "\\Noselect"),
@@ -206,7 +206,7 @@ class GmailLabelTests(unittest.TestCase):
             logging.getLogger("test"),
             dry_run=False,
         )
-        executor.prepare({}, "[Gmail]/All Mail", {"Projects/Alpha"})
+        executor.prepare({}, "[Gmail]/All Mail", "[Gmail]/Trash", {"Projects/Alpha"})
         action = PlanAction(
             kind="push_labels",
             gm_msgid="1",
@@ -240,7 +240,7 @@ class GmailLabelTests(unittest.TestCase):
             logging.getLogger("test"),
             dry_run=False,
         )
-        executor.prepare({}, "[Gmail]/All Mail", {"Admin/Taxes", "Projects/Alpha"})
+        executor.prepare({}, "[Gmail]/All Mail", "[Gmail]/Trash", {"Admin/Taxes", "Projects/Alpha"})
         action = PlanAction(
             kind="push_labels",
             gm_msgid="1",
@@ -257,6 +257,115 @@ class GmailLabelTests(unittest.TestCase):
         self.assertEqual(executor.errors, 0)
         self.assertEqual(executor.stats["push_labels"], 1)
         self.assertIn("store_labels", gmail.calls)
+
+
+class TrashUntrashFakeGmail:
+    def __init__(self) -> None:
+        self.in_trash = True
+        self.labels = {"Projects/Alpha", "\\Inbox", "\\Other"}
+        self.calls: list[str] = []
+
+    def gmail_find_uid(self, wire: str, gm_msgid: str) -> int | None:
+        self.calls.append(f"find:{wire}")
+        if wire == "[Gmail]/Trash":
+            return 9 if self.in_trash else None
+        return None if self.in_trash else 5
+
+    def gmail_untrash(self, wire: str, uid: int) -> None:
+        self.calls.append("untrash")
+        self.in_trash = False
+
+    def gmail_get_labels(self, wire: str, uid: int) -> set[str]:
+        self.calls.append("get_labels")
+        return set(self.labels)
+
+    def gmail_store_labels(self, wire: str, uid: int, *, add: set[str], remove: set[str]) -> None:
+        self.calls.append("store_labels")
+        self.labels = (self.labels | set(add)) - set(remove)
+
+
+class TrashExecutorTests(unittest.TestCase):
+    def test_push_labels_untrashes_gmail_message_first(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        state = State(Path(directory.name) / "bridge.sqlite3")
+        self.addCleanup(state.close)
+        config = make_config(create_missing_folders=True)
+        gmail = TrashUntrashFakeGmail()
+        executor = Executor(
+            config,
+            gmail,  # type: ignore[arg-type]
+            FakeLocal(["INBOX", "Sent", "Trash", "Projects/Alpha", "Admin/Taxes", "Archive"]),  # type: ignore[arg-type]
+            state,
+            None,
+            logging.getLogger("test"),
+            dry_run=False,
+        )
+        executor.prepare({}, "[Gmail]/All Mail", "[Gmail]/Trash", {"Admin/Taxes", "Projects/Alpha"})
+        action = PlanAction(
+            kind="push_labels",
+            gm_msgid="1",
+            message_id="<1@example.com>",
+            size=100,
+            local_uid=1,
+            source_folder="Admin/Taxes",
+            target_folder="Admin/Taxes",
+            gmail_labels=("\\Inbox",),
+            note="local restore from Trash",
+        )
+        executor.apply(action)
+        self.assertEqual(executor.errors, 0)
+        self.assertIn("untrash", gmail.calls)
+        self.assertIn("store_labels", gmail.calls)
+        self.assertEqual(state.get_messages()["1"].gmail_target, "Admin/Taxes")
+
+    def test_trash_gmail_local_move_keeps_state_in_trash(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        state = State(Path(directory.name) / "bridge.sqlite3")
+        self.addCleanup(state.close)
+        config = make_config(create_missing_folders=True)
+
+        class GmailTrashFake:
+            def __init__(self) -> None:
+                self.trashed = False
+                self.calls: list[str] = []
+
+            def gmail_find_uid(self, wire: str, gm_msgid: str) -> int | None:
+                return None if self.trashed else 5
+
+            def gmail_trash(self, wire: str, uid: int) -> None:
+                self.calls.append("trash")
+                self.trashed = True
+
+        gmail = GmailTrashFake()
+        executor = Executor(
+            config,
+            gmail,  # type: ignore[arg-type]
+            FakeLocal(["INBOX", "Sent", "Trash", "Projects/Alpha", "Admin/Taxes", "Archive"]),  # type: ignore[arg-type]
+            state,
+            None,
+            logging.getLogger("test"),
+            dry_run=False,
+        )
+        executor.prepare({}, "[Gmail]/All Mail", "[Gmail]/Trash")
+        action = PlanAction(
+            kind="trash_gmail",
+            gm_msgid="1",
+            message_id="<1@example.com>",
+            size=100,
+            local_uid=1,
+            source_folder="Trash",
+            target_folder="Trash",
+            gmail_labels=("\\Inbox",),
+            note="local move to Trash",
+        )
+        executor.apply(action)
+        self.assertEqual(executor.errors, 0)
+        self.assertEqual(gmail.calls, ["trash"])
+        row = state.get_messages()["1"]
+        self.assertEqual(row.local_folder, "Trash")
+        self.assertEqual(row.gmail_target, "Trash")
 
 
 if __name__ == "__main__":
