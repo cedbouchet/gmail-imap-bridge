@@ -5,6 +5,9 @@ Unreleased
   fallback local IMAP folders (and subscribe them) before sync; dry-run only
   reports planned creations. Never creates Gmail labels; pushes to a missing
   mapped Gmail label fail with a clear error instead of creating it implicitly.
+- State hardening: migrate old `folder_sync` tables missing `highestmodseq`,
+  guard `get_all_uid_maps()` against missing tables, and distinguish skipped
+  Gmail messages from deleted ones in `drop_state` notes.
 
 0.2.0 (2026-12-22)
 ------------------

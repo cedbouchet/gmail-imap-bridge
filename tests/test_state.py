@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -49,6 +50,49 @@ class StateTests(unittest.TestCase):
         state.delete_folder_sync("gmail", "All Mail")
         self.assertIsNone(state.get_folder_sync("gmail", "All Mail"))
         state.close()
+
+    def test_get_all_uid_maps_and_missing_table_guard(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "bridge.sqlite3"
+        state = State(path)
+        self.addCleanup(state.close)
+        state.replace_folder_messages("gmail", "All Mail", {1: "gm1"})
+        self.assertEqual(state.get_all_uid_maps("gmail"), {"All Mail": {1: "gm1"}})
+        assert state.conn is not None
+        state.conn.execute("DROP TABLE folder_messages")
+        state.commit()
+        self.assertEqual(state.get_all_uid_maps("gmail"), {})
+        self.assertEqual(state.get_uid_map("gmail", "All Mail"), {})
+
+    def test_migrate_folder_sync_without_highestmodseq(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "bridge.sqlite3"
+        conn = sqlite3.connect(path)
+        conn.executescript(
+            """
+            CREATE TABLE folder_sync (
+                side TEXT NOT NULL,
+                folder TEXT NOT NULL,
+                uidvalidity INTEGER,
+                uidnext INTEGER,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (side, folder)
+            );
+            """
+        )
+        conn.execute("INSERT INTO folder_sync VALUES ('gmail', 'All Mail', 10, 20, 'old')")
+        conn.commit()
+        conn.close()
+        state = State(path)
+        self.addCleanup(state.close)
+        state.set_folder_sync("gmail", "All Mail", uidvalidity=10, uidnext=21, highestmodseq=99)
+        state.commit()
+        sync_state = state.get_folder_sync("gmail", "All Mail")
+        self.assertIsNotNone(sync_state)
+        assert sync_state is not None
+        self.assertEqual(sync_state.highestmodseq, 99)
 
     def test_readonly_missing_file(self) -> None:
         directory = tempfile.TemporaryDirectory()

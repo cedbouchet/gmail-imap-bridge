@@ -164,6 +164,15 @@ class PlanTests(unittest.TestCase):
         entries = [local("INBOX", message_id=entry.message_id)]
         plan = plan_reconcile(self.config, {}, entries, state)
         self.assertEqual([a.kind for a in plan.actions], ["drop_state"])
+        self.assertEqual(plan.actions[0].note, "Gmail message absent")
+
+    def test_skipped_gmail_message_drops_state_with_skip_note(self) -> None:
+        entry = gm("1", labels=("\\Draft", "\\Inbox"), config=self.config)
+        state = {"1": state_row(entry, "INBOX")}
+        entries = [local("INBOX", message_id=entry.message_id)]
+        plan = plan_reconcile(self.config, {"1": entry}, entries, state)
+        self.assertEqual([a.kind for a in plan.actions], ["drop_state"])
+        self.assertEqual(plan.actions[0].note, "Gmail message skipped")
 
     def test_sent_is_pull_only(self) -> None:
         entry = gm("1", labels=("\\Sent",), message_id="<sent@example.com>", config=self.config)

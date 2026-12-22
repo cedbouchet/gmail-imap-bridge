@@ -171,9 +171,13 @@ def plan_reconcile(
     # State rows whose Gmail message is absent or now skipped are dropped.
     for gm_id in state_rows:
         gm = gmail_entries.get(gm_id)
-        if gm is None or gm.target_folder is None:
+        if gm is None:
             actions.append(
                 PlanAction(kind="drop_state", gm_msgid=gm_id, note="Gmail message absent")
+            )
+        elif gm.target_folder is None:
+            actions.append(
+                PlanAction(kind="drop_state", gm_msgid=gm_id, note="Gmail message skipped")
             )
 
     for gm_id, gm in active_gmail.items():

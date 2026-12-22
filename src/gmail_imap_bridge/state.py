@@ -100,11 +100,20 @@ class State:
         self.conn = sqlite3.connect(path)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
+        self._migrate()
         self.conn.commit()
         try:
             path.chmod(0o600)
         except OSError:
             pass
+
+    def _migrate(self) -> None:
+        """Add columns missing from state databases created by older versions."""
+        if self.conn is None:
+            return
+        columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(folder_sync)")}
+        if "highestmodseq" not in columns:
+            self.conn.execute("ALTER TABLE folder_sync ADD COLUMN highestmodseq INTEGER")
 
     def close(self) -> None:
         if self.conn is not None:
@@ -277,10 +286,13 @@ class State:
     def get_all_uid_maps(self, side: str) -> dict[str, dict[int, str]]:
         if self.conn is None:
             return {}
-        rows = self.conn.execute(
-            "SELECT folder, uid, gm_msgid FROM folder_messages WHERE side = ?",
-            (side,),
-        ).fetchall()
+        try:
+            rows = self.conn.execute(
+                "SELECT folder, uid, gm_msgid FROM folder_messages WHERE side = ?",
+                (side,),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return {}
         result: dict[str, dict[int, str]] = {}
         for row in rows:
             result.setdefault(row["folder"], {})[int(row["uid"])] = row["gm_msgid"]
