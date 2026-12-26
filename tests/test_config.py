@@ -57,6 +57,15 @@ class ConfigTests(unittest.TestCase):
         config = load_config(path)
         self.assertTrue(config.create_missing_folders)
 
+    def test_sent_upload(self) -> None:
+        content = BASE.replace(
+            'state_path = "state/bridge.sqlite3"',
+            'state_path = "state/bridge.sqlite3"\nsent_upload = true',
+        )
+        path = self._write(content)
+        config = load_config(path)
+        self.assertTrue(config.sent_upload)
+
     def test_invalid_create_missing_folders(self) -> None:
         content = BASE.replace(
             'state_path = "state/bridge.sqlite3"',

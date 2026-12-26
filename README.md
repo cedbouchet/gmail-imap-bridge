@@ -50,8 +50,10 @@ tool reconciles the two models using Gmail's documented IMAP extensions
 
 - No flag synchronization (`\Seen`, `\Starred`, etc.) after the initial copy.
   Read/unread and star changes are not propagated.
-- **Sent folder is read-only**: Gmail `\Sent` is pulled to the local Sent
-  folder; local changes in Sent are not pushed back.
+- **Sent folder is read-only by default**: Gmail `\Sent` is pulled to the
+  local Sent folder; local changes in Sent are not pushed back. With
+  `sent_upload = true`, new local Sent messages (not already tracked) are
+  appended to Gmail `\Sent`; the rest of Sent stays read-only.
 - Only **one label per message** is represented locally. Priority is:
   1. first matching `[[mapping]]` in config order,
   2. `\Inbox`,
@@ -117,6 +119,8 @@ Key points:
   configured `[[mapping]]` entries, the fallback folder and the Trash folder.
   Local `INBOX` and `Sent` must already exist. Gmail labels are never created
   automatically; create them in Gmail first.
+- `sent_upload` (default `false`): append new unmatched local Sent messages to
+  Gmail `\Sent` and track them in state. With `false`, Sent stays read-only.
 - `ignore_gm_msgids` (optional) parks specific Gmail messages by `X-GM-MSGID`
   without pulling or moving them.
 - `state_path` is private runtime state; it is ignored by Git. Use a path

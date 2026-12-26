@@ -11,7 +11,7 @@ from gmail_imap_bridge.plan import (
 from gmail_imap_bridge.state import MessageState
 
 
-def make_config() -> Config:
+def make_config(*, sent_upload: bool = False) -> Config:
     server = ServerConfig(
         host="example.net",
         port=993,
@@ -29,6 +29,7 @@ def make_config() -> Config:
         skip_gmail_labels=("\\Draft", "\\Drafts", "\\Junk"),
         ignore_gm_msgids=(),
         state_path=Path("/tmp/unused.sqlite"),
+        sent_upload=sent_upload,
     )
 
 
@@ -276,6 +277,27 @@ class PlanTests(unittest.TestCase):
         entries = [local("Trash", message_id=entry.message_id, uid=7)]
         plan = plan_reconcile(self.config, {}, entries, state)
         self.assertEqual([a.kind for a in plan.actions], ["drop_state"])
+
+    def test_new_local_sent_message_is_not_uploaded_by_default(self) -> None:
+        entry = local("Sent", message_id="<new@example.com>", uid=4)
+        plan = plan_reconcile(self.config, {}, [entry], {})
+        self.assertEqual(plan.actions, ())
+
+    def test_new_local_sent_message_uploads_when_enabled(self) -> None:
+        config = make_config(sent_upload=True)
+        entry = local("Sent", message_id="<new@example.com>", uid=4)
+        plan = plan_reconcile(config, {}, [entry], {})
+        self.assertEqual([a.kind for a in plan.actions], ["upload_sent"])
+        self.assertEqual(plan.actions[0].local_uid, 4)
+        self.assertEqual(plan.actions[0].source_folder, "Sent")
+
+    def test_tracked_sent_message_is_not_uploaded_again(self) -> None:
+        config = make_config(sent_upload=True)
+        entry = local("Sent", message_id="<known@example.com>", uid=4)
+        gm_entry = gm("1", labels=("\\Sent",), message_id="<known@example.com>", config=config)
+        state = {"1": state_row(gm_entry, "Sent")}
+        plan = plan_reconcile(config, {"1": gm_entry}, [entry], state)
+        self.assertNotIn("upload_sent", [a.kind for a in plan.actions])
 
     def test_duplicate_message_id_size_is_skipped(self) -> None:
         first = gm(

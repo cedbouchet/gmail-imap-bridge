@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from gmail_imap_bridge.config import Config, Folders, Mapping, ServerConfig
+from gmail_imap_bridge.imap_client import RemoteMessage
 from gmail_imap_bridge.imap_utf7 import FolderListing
 from gmail_imap_bridge.incremental import scan_local_maps
 from gmail_imap_bridge.plan import PlanAction
@@ -366,6 +367,77 @@ class TrashExecutorTests(unittest.TestCase):
         row = state.get_messages()["1"]
         self.assertEqual(row.local_folder, "Trash")
         self.assertEqual(row.gmail_target, "Trash")
+
+
+class SentUploadFakeGmail:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def append(self, wire_name: str, message: bytes, flags: tuple[str, ...] = ()) -> int | None:
+        self.calls.append(f"append:{wire_name}")
+        return 12
+
+    def fetch_metadata(
+        self, wire_name: str, uids: list[int], *, gmail: bool
+    ) -> list[RemoteMessage]:
+        self.calls.append(f"fetch:{wire_name}")
+        return [
+            RemoteMessage(
+                uid=uids[0],
+                gm_msgid="999",
+                message_id="<sent@example.com>",
+                size=100,
+                labels=("\\Sent",),
+                flags=("\\Seen",),
+            )
+        ]
+
+
+class SentUploadFakeLocal:
+    def fetch_body(self, wire_name: str, uid: int) -> bytes:
+        return b"Subject: test\r\n\r\nbody"
+
+
+class SentUploadExecutorTests(unittest.TestCase):
+    def test_upload_sent_appends_to_gmail_and_tracks_state(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        state = State(Path(directory.name) / "bridge.sqlite3")
+        self.addCleanup(state.close)
+        config = make_config(create_missing_folders=True)
+        gmail = SentUploadFakeGmail()
+        executor = Executor(
+            config,
+            gmail,  # type: ignore[arg-type]
+            SentUploadFakeLocal(),  # type: ignore[arg-type]
+            state,
+            None,
+            logging.getLogger("test"),
+            dry_run=False,
+        )
+        executor.prepare(
+            {"Sent": "Sent"},
+            "[Gmail]/All Mail",
+            "[Gmail]/Trash",
+            sent_wire="[Gmail]/Sent Mail",
+        )
+        action = PlanAction(
+            kind="upload_sent",
+            message_id="<sent@example.com>",
+            size=100,
+            local_uid=4,
+            source_folder="Sent",
+            target_folder="Sent",
+            note="new local Sent message",
+        )
+        executor.apply(action)
+        self.assertEqual(executor.errors, 0)
+        self.assertEqual(executor.stats["upload_sent"], 1)
+        self.assertEqual(gmail.calls, ["append:[Gmail]/Sent Mail", "fetch:[Gmail]/Sent Mail"])
+        row = state.get_messages()["999"]
+        self.assertEqual(row.local_folder, "Sent")
+        self.assertEqual(row.gmail_target, "Sent")
+        self.assertEqual(state.get_uid_map("local", "Sent"), {4: "999"})
 
 
 if __name__ == "__main__":

@@ -1,6 +1,9 @@
 Unreleased
 ----------
 
+- `sent_upload` option (default `false`): new local Sent messages not yet
+  tracked are appended to Gmail `\Sent` and recorded in state; Sent otherwise
+  stays read-only.
 - `create_missing_folders` option: automatically create missing mapped and
   fallback local IMAP folders (and subscribe them) before sync; dry-run only
   reports planned creations. Never creates Gmail labels; pushes to a missing

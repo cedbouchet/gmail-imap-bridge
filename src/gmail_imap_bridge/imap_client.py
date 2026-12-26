@@ -341,15 +341,22 @@ class ImapClient:
                 return item[1]
         raise ImapError(f"{self.role}: body FETCH returned no literal")
 
-    def append(self, wire_name: str, message: bytes, flags: tuple[str, ...] = ()) -> None:
+    def append(self, wire_name: str, message: bytes, flags: tuple[str, ...] = ()) -> int | None:
         conn = self._require_conn()
         flag_text = "(" + " ".join(flag for flag in flags if flag.startswith("\\")) + ")"
         try:
-            status, _ = conn.append(quote_string(wire_name), flag_text, None, message)
+            status, data = conn.append(quote_string(wire_name), flag_text, None, message)
         except (OSError, imaplib.IMAP4.error) as exc:
             raise ImapError(f"{self.role}: APPEND failed: {exc}") from exc
         if status != "OK":
             raise ImapError(f"{self.role}: APPEND returned {status}")
+        uid: int | None = None
+        for item in data or []:
+            if isinstance(item, bytes):
+                match = re.search(rb"APPENDUID \d+ (\d+)", item)
+                if match:
+                    uid = int(match.group(1))
+        return uid
 
     def move(self, source_wire: str, uid: int, destination_wire: str) -> None:
         conn = self._require_conn()
@@ -394,6 +401,25 @@ class ImapClient:
     def gmail_find_uid(self, all_mail_wire: str, gm_msgid: str) -> int | None:
         self.select(all_mail_wire, readonly=True)
         return self._find_gmail_uid_selected(gm_msgid)
+
+    def gmail_find_uid_by_message_id(self, all_mail_wire: str, message_id: str) -> int | None:
+        if not message_id:
+            return None
+        conn = self._require_conn()
+        self.select(all_mail_wire, readonly=True)
+        try:
+            status, data = conn.uid(
+                "SEARCH", None, "HEADER", "Message-ID", quote_string(message_id)
+            )
+        except (OSError, imaplib.IMAP4.error) as exc:
+            raise ImapError(f"{self.role}: Message-ID SEARCH failed: {exc}") from exc
+        if status != "OK":
+            raise ImapError(f"{self.role}: Message-ID SEARCH returned {status}")
+        raw = data[0] if data else b""
+        if not raw:
+            return None
+        uids = [int(value) for value in raw.split()]
+        return sorted(uids)[0]
 
     def gmail_get_labels(self, all_mail_wire: str, uid: int) -> set[str]:
         conn = self._require_conn()

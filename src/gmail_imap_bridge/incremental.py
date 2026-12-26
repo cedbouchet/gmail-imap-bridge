@@ -127,6 +127,37 @@ def local_entries_from_maps(
     return entries
 
 
+def unmatched_sent_entries(
+    config: Config,
+    local: ImapClient,
+    folder_wires: dict[str, str],
+    maps: dict[str, dict[int, str]],
+    state_rows: dict[str, Any],
+    logger: logging.Logger,
+) -> list[LocalEntry]:
+    """Fetch headers of local Sent messages not linked to a tracked Gmail message."""
+    sent = config.folders.sent
+    wire = folder_wires.get(sent)
+    mapping = maps.get(sent, {})
+    if wire is None or not mapping:
+        return []
+    uids = [uid for uid, gm in mapping.items() if not gm or gm not in state_rows]
+    if not uids:
+        return []
+    entries = [
+        LocalEntry(
+            folder=sent,
+            uid=message.uid,
+            message_id=message.message_id,
+            size=message.size,
+            flags=message.flags,
+        )
+        for message in local.fetch_metadata(wire, sorted(uids), gmail=False)
+    ]
+    logger.debug("local Sent: %d unmatched message(s)", len(entries))
+    return entries
+
+
 def _gmail_bootstrap(
     config: Config,
     gmail: ImapClient,

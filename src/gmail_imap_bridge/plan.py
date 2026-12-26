@@ -398,6 +398,29 @@ def plan_reconcile(
 
         # In sync; no state write required.
 
+    if config.sent_upload:
+        sent_folder = config.folders.sent
+        known_keys = set(gm_by_key) | {(row.message_id, row.size) for row in state_rows.values()}
+        uploaded_keys: set[tuple[str, int]] = set()
+        for entry in local_entries:
+            if entry.folder != sent_folder:
+                continue
+            key = entry.key
+            if key in known_keys or key in ambiguous_local_keys or key in uploaded_keys:
+                continue
+            uploaded_keys.add(key)
+            actions.append(
+                PlanAction(
+                    kind="upload_sent",
+                    message_id=entry.message_id,
+                    size=entry.size,
+                    local_uid=entry.uid,
+                    source_folder=sent_folder,
+                    target_folder=sent_folder,
+                    note="new local Sent message",
+                )
+            )
+
     counts: dict[str, int] = {}
     for action in actions:
         counts[action.kind] = counts.get(action.kind, 0) + 1

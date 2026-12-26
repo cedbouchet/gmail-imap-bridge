@@ -48,6 +48,7 @@ class Config:
     ignore_gm_msgids: tuple[str, ...]
     state_path: Path
     create_missing_folders: bool = False
+    sent_upload: bool = False
     max_pull_per_run: int = 200
     max_pull_bytes_per_run: int = 100 * 1024 * 1024
     max_actions_per_run: int = 500
@@ -196,6 +197,7 @@ def load_config(path: Path | str) -> Config:
             raise ConfigError(f"limits.{name} must be positive")
 
     create_missing = _bool(data, "create_missing_folders", "config", False)
+    sent_upload = _bool(data, "sent_upload", "config", False)
 
     return Config(
         gmail=gmail,
@@ -206,6 +208,7 @@ def load_config(path: Path | str) -> Config:
         ignore_gm_msgids=tuple(ignore_raw),
         state_path=state_path,
         create_missing_folders=create_missing,
+        sent_upload=sent_upload,
         max_pull_per_run=max_pull,
         max_pull_bytes_per_run=max_pull_bytes,
         max_actions_per_run=max_actions,

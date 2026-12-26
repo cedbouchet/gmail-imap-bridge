@@ -13,7 +13,12 @@ from .imap_client import (
     find_special_folder,
 )
 from .imap_utf7 import FolderListing
-from .incremental import gmail_sync, local_entries_from_maps, scan_local_maps
+from .incremental import (
+    gmail_sync,
+    local_entries_from_maps,
+    scan_local_maps,
+    unmatched_sent_entries,
+)
 from .plan import GmailEntry, PlanAction, managed_folders, plan_reconcile
 from .state import State
 
@@ -86,6 +91,13 @@ def _gmail_special_wires(gmail: ImapClient) -> tuple[str, str, set[str]]:
     if trash is None:
         raise BridgeError("Gmail special folder \\Trash not found")
     return all_mail.wire_name, trash.wire_name, {folder.name for folder in listings}
+
+
+def _gmail_sent_wire(gmail: ImapClient) -> str:
+    sent = find_special_folder(gmail.list_folders(), "\\Sent")
+    if sent is None:
+        raise BridgeError("Gmail special folder \\Sent not found")
+    return sent.wire_name
 
 
 def _tracked_trash_entries(
@@ -186,6 +198,7 @@ class Executor:
         self.folder_wires: dict[str, str] = {}
         self.all_mail_wire = ""
         self.trash_wire = ""
+        self.sent_wire: str | None = None
         self.gmail_labels: set[str] | None = None
         self.action_budget = config.max_actions_per_run
         self.pull_count = 0
@@ -200,14 +213,22 @@ class Executor:
         all_mail_wire: str,
         trash_wire: str,
         gmail_labels: set[str] | None = None,
+        sent_wire: str | None = None,
     ) -> None:
         self.folder_wires = folder_wires
         self.all_mail_wire = all_mail_wire
         self.trash_wire = trash_wire
+        self.sent_wire = sent_wire
         self.gmail_labels = gmail_labels
 
     def _take_action_budget(self, action: PlanAction) -> bool:
-        if action.kind not in {"pull", "move_local", "push_labels", "trash_gmail"}:
+        if action.kind not in {
+            "pull",
+            "move_local",
+            "push_labels",
+            "trash_gmail",
+            "upload_sent",
+        }:
             return True
         if self.action_budget <= 0:
             return False
@@ -219,7 +240,7 @@ class Executor:
         return True
 
     def _consume_action_budget(self, action: PlanAction) -> None:
-        if action.kind in {"pull", "move_local", "push_labels", "trash_gmail"}:
+        if action.kind in {"pull", "move_local", "push_labels", "trash_gmail", "upload_sent"}:
             self.action_budget -= 1
         if action.kind == "pull":
             self.pull_count += 1
@@ -410,6 +431,53 @@ class Executor:
                 self.state.delete_message(action.gm_msgid)
                 self.logger.info("trashed Gmail message %s (local deletion)", action.gm_msgid)
             return
+        if action.kind == "upload_sent":
+            if (
+                action.local_uid is None
+                or action.source_folder is None
+                or action.target_folder is None
+            ):
+                raise BridgeError("incomplete upload_sent action")
+            if self.sent_wire is None:
+                self.sent_wire = _gmail_sent_wire(self.gmail)
+            body = self.local.fetch_body(self.folder_wires[action.source_folder], action.local_uid)
+            uid = self.gmail.append(self.sent_wire, body, ("\\Seen",))
+            message = None
+            if uid is not None:
+                found = self.gmail.fetch_metadata(self.sent_wire, [uid], gmail=True)
+                if found:
+                    message = found[0]
+            if message is None or message.gm_msgid is None:
+                all_uid = self.gmail.gmail_find_uid_by_message_id(
+                    self.all_mail_wire, action.message_id
+                )
+                if all_uid is None:
+                    raise ImapError("uploaded Sent message not found in Gmail")
+                found = self.gmail.fetch_metadata(self.all_mail_wire, [all_uid], gmail=True)
+                if not found or found[0].gm_msgid is None:
+                    raise ImapError("uploaded Sent message has no X-GM-MSGID")
+                message = found[0]
+            labels = message.labels or ("\\Sent",)
+            self.state.upsert_message(
+                gm_msgid=message.gm_msgid,
+                message_id=action.message_id,
+                size=action.size,
+                local_folder=self.config.folders.sent,
+                gmail_target=self.config.folders.sent,
+                gmail_labels=labels,
+            )
+            self.state.add_folder_messages(
+                "local",
+                self.config.folders.sent,
+                {action.local_uid: message.gm_msgid},
+            )
+            self.logger.info(
+                "uploaded local Sent message %s (%d bytes) -> Gmail %s",
+                action.message_id,
+                len(body),
+                message.gm_msgid,
+            )
+            return
         raise BridgeError(f"unknown action kind: {action.kind}")
 
 
@@ -449,6 +517,17 @@ def run_sync(config: Config, *, dry_run: bool, logger: logging.Logger, full: boo
                 logger=logger,
             )
             local_entries = local_entries_from_maps(local_maps, state_rows)
+            if config.sent_upload:
+                local_entries.extend(
+                    unmatched_sent_entries(
+                        config,
+                        local,
+                        folder_wires,
+                        local_maps,
+                        state_rows,
+                        logger,
+                    )
+                )
             gmail_entries, gmail_info = gmail_sync(
                 config,
                 gmail,
@@ -475,7 +554,14 @@ def run_sync(config: Config, *, dry_run: bool, logger: logging.Logger, full: boo
             if not dry_run:
                 run_id = state.start_run("sync-full" if full else "sync")
             executor = Executor(config, gmail, local, state, run_id, logger, dry_run=dry_run)
-            executor.prepare(folder_wires, all_mail_wire, trash_wire, gmail_labels)
+            sent_wire = _gmail_sent_wire(gmail) if config.sent_upload else None
+            executor.prepare(
+                folder_wires,
+                all_mail_wire,
+                trash_wire,
+                gmail_labels,
+                sent_wire=sent_wire,
+            )
             for action in plan.actions:
                 executor.apply(action)
             state.commit()
