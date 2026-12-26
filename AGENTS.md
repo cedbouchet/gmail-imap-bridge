@@ -11,6 +11,7 @@ Guidance for maintainers and automated contributors.
 
 ## Commandes
 
+- Vérification : `PYTHONPATH=src python3 -m unittest discover -s tests -v`
 - Lint : `ruff check .` and `ruff format --check .`
 - Tests : `PYTHONPATH=src python3 -m unittest discover -s tests -v`
 - Secrets/PII scan : `gitleaks detect --source . --config .gitleaks.toml --redact`
